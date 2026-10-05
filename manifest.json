@@ -5,6 +5,7 @@
   "description": "Sistema unificado de auditoria de runtime, rede, vulnerabilidades e OSINT.",
   "permissions": [
     "activeTab",
+    "tabs",
     "scripting",
     "storage",
     "webRequest",
