@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Panoptes - Inspector",
+  "version": "0.1.0",
+  "description": "Sistema unificado de auditoria de runtime, rede, vulnerabilidades e OSINT.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "webRequest",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "service-worker-loader.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "src/ui/sidepanel/sidepanel.html"
+  },
+  "action": {
+    "default_title": "Abrir Painel Panoptes"
+  }
+}
