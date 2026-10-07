@@ -1,8 +1,20 @@
 import { CVEScanner, Vulnerability } from './cve-scanner';
 
+export type TechCategory =
+  | 'Framework JavaScript'
+  | 'UI & Estilos'
+  | 'CMS & Plataformas'
+  | 'Build & Ferramental'
+  | 'Web Servers & CDN'
+  | 'Analytics & Tags'
+  | 'Backend & Linguagens'
+  | 'Bibliotecas & Utilitários'
+  | 'Protocolos & Otimizações'
+  | 'Marketing & Suporte';
+
 export interface TechMatch {
   name: string;
-  category: 'Framework JavaScript' | 'UI & Estilos' | 'CMS & Plataformas' | 'Build & Ferramental' | 'Web Servers & CDN' | 'Analytics & Tags' | 'Backend & Linguagens';
+  category: TechCategory;
   version?: string;
   confidence: number;
   vulnerabilities: Vulnerability[];
@@ -17,19 +29,337 @@ export interface PageProbePayload {
   inlinePatterns: string[];
 }
 
-export class TechFingerprintEngine {
-  public static analyze(probe: PageProbePayload, headers: Record<string, string>, pageUrl: string = ''): TechMatch[] {
-    const matches: Map<string, TechMatch> = new Map();
+interface TechRule {
+  name: string;
+  category: TechCategory;
+  domFlags?: string[];
+  scripts?: RegExp[];
+  links?: RegExp[];
+  headers?: Record<string, RegExp>;
+  runtimeKeys?: string[];
+  url?: RegExp;
+  meta?: Record<string, RegExp>;
+  implies?: string[];
+  versionExtractor?: (probe: PageProbePayload, headers: Record<string, string>) => string | undefined;
+}
 
-    const addTech = (
-      name: string,
-      category: TechMatch['category'],
-      version?: string,
-      confidence = 100
-    ) => {
+const TECH_CATALOG: TechRule[] = [
+  // --- PROTOCOLOS & DESEMPENHO ---
+  {
+    name: 'HTTP/3',
+    category: 'Protocolos & Otimizações',
+    headers: { 'alt-svc': /h3(?:-\d+)?/i }
+  },
+  {
+    name: 'PWA (Progressive Web App)',
+    category: 'Protocolos & Otimizações',
+    domFlags: ['pwa']
+  },
+  {
+    name: 'Open Graph',
+    category: 'Protocolos & Otimizações',
+    domFlags: ['openGraph']
+  },
+  {
+    name: 'Priority Hints',
+    category: 'Protocolos & Otimizações',
+    domFlags: ['priorityHints']
+  },
+
+  // --- BIBLIOTECAS UTILITÁRIAS & COMPONENTES JAVASCRIPT ---
+  {
+    name: 'Lodash',
+    category: 'Bibliotecas & Utilitários',
+    runtimeKeys: ['lodash'],
+    scripts: [/lodash(?:[\.-](\d+\.\d+\.\d+))?/i],
+    versionExtractor: (p) => (typeof p.runtimeVars.lodashVersion === 'string' ? p.runtimeVars.lodashVersion : undefined)
+  },
+  {
+    name: 'KaTeX',
+    category: 'Bibliotecas & Utilitários',
+    runtimeKeys: ['katex'],
+    scripts: [/katex(?:[\.-](\d+\.\d+\.\d+))?/i],
+    versionExtractor: (p) => (typeof p.runtimeVars.katexVersion === 'string' ? p.runtimeVars.katexVersion : undefined)
+  },
+  {
+    name: 'Quill',
+    category: 'Bibliotecas & Utilitários',
+    runtimeKeys: ['quill'],
+    domFlags: ['quill'],
+    versionExtractor: (p) => (typeof p.runtimeVars.quillVersion === 'string' ? p.runtimeVars.quillVersion : undefined)
+  },
+  {
+    name: 'Marked',
+    category: 'Bibliotecas & Utilitários',
+    runtimeKeys: ['marked'],
+    scripts: [/marked(?:\.min)?\.js/i]
+  },
+  {
+    name: 'lit-html',
+    category: 'Bibliotecas & Utilitários',
+    runtimeKeys: ['litHtml'],
+    scripts: [/lit-html/i],
+    versionExtractor: (p) => (typeof p.runtimeVars.litHtmlVersion === 'string' ? p.runtimeVars.litHtmlVersion : undefined)
+  },
+  {
+    name: 'XRegExp',
+    category: 'Bibliotecas & Utilitários',
+    runtimeKeys: ['xregexp'],
+    scripts: [/xregexp/i],
+    versionExtractor: (p) => (typeof p.runtimeVars.xregexpVersion === 'string' ? p.runtimeVars.xregexpVersion : undefined)
+  },
+  {
+    name: 'Closure Library',
+    category: 'Bibliotecas & Utilitários',
+    runtimeKeys: ['closureLibrary']
+  },
+
+  // --- MARKETING, FONTES & SUPORTE ---
+  {
+    name: 'Google Font API',
+    category: 'UI & Estilos',
+    links: [/fonts\.googleapis\.com/i, /fonts\.gstatic\.com/i]
+  },
+  {
+    name: 'WhatsApp Business Chat',
+    category: 'Marketing & Suporte',
+    domFlags: ['whatsappChat']
+  },
+  {
+    name: 'Leadster',
+    category: 'Marketing & Suporte',
+    domFlags: ['leadster'],
+    scripts: [/leadster/i]
+  },
+
+  // --- FRAMEWORKS JAVASCRIPT & TIPAGEM ---
+  {
+    name: 'Angular',
+    category: 'Framework JavaScript',
+    runtimeKeys: ['angular'],
+    domFlags: ['ngVersion'],
+    implies: ['TypeScript'],
+    versionExtractor: (p) => (typeof p.runtimeVars.angularVersion === 'string' ? p.runtimeVars.angularVersion : undefined)
+  },
+  {
+    name: 'TypeScript',
+    category: 'Backend & Linguagens'
+  },
+  {
+    name: 'React',
+    category: 'Framework JavaScript',
+    runtimeKeys: ['react'],
+    domFlags: ['reactRoot'],
+    scripts: [/react(-dom)?[\.-]/i],
+    versionExtractor: (p) => (typeof p.runtimeVars.reactVersion === 'string' ? p.runtimeVars.reactVersion : undefined)
+  },
+  {
+    name: 'Next.js',
+    category: 'Framework JavaScript',
+    runtimeKeys: ['nextjs'],
+    domFlags: ['nextScript'],
+    scripts: [/\/_next\/static\//i],
+    implies: ['React']
+  },
+  {
+    name: 'Vue.js',
+    category: 'Framework JavaScript',
+    runtimeKeys: ['vue'],
+    domFlags: ['vueAttr'],
+    scripts: [/vue(\.runtime)?[\.-]/i],
+    versionExtractor: (p) => (typeof p.runtimeVars.vueVersion === 'string' ? p.runtimeVars.vueVersion : undefined)
+  },
+  {
+    name: 'Nuxt.js',
+    category: 'Framework JavaScript',
+    runtimeKeys: ['nuxt'],
+    scripts: [/\/_nuxt\//i],
+    implies: ['Vue.js']
+  },
+  {
+    name: 'Astro',
+    category: 'Framework JavaScript',
+    domFlags: ['astro'],
+    scripts: [/_astro\//i]
+  },
+  {
+    name: 'jQuery',
+    category: 'Framework JavaScript',
+    runtimeKeys: ['jquery'],
+    scripts: [/jquery[-.]/i],
+    versionExtractor: (p) => {
+      if (typeof p.runtimeVars.jqueryVersion === 'string') return p.runtimeVars.jqueryVersion;
+      const src = p.scriptSrcs.find((s) => /jquery[-.]/i.test(s));
+      const m = src?.match(/jquery[-.](\d+\.\d+\.\d+)/i);
+      return m ? m[1] : undefined;
+    }
+  },
+
+  // --- CMS & PLATAFORMAS ---
+  {
+    name: 'WordPress',
+    category: 'CMS & Plataformas',
+    scripts: [/\/wp-content\//i, /\/wp-includes\//i],
+    meta: { generator: /wordpress\s*([\d.]+)?/i },
+    versionExtractor: (p) => {
+      const gen = p.metaTags['generator'] || '';
+      const m = gen.match(/WordPress\s*([\d.]+)/i);
+      return m ? m[1] : undefined;
+    }
+  },
+  {
+    name: 'Webflow',
+    category: 'CMS & Plataformas',
+    domFlags: ['webflow'],
+    scripts: [/webflow\.com/i]
+  },
+  {
+    name: 'Framer',
+    category: 'CMS & Plataformas',
+    domFlags: ['framer'],
+    scripts: [/framer\.com/i, /framerstatic\.com/i]
+  },
+  {
+    name: 'Elementor',
+    category: 'CMS & Plataformas',
+    domFlags: ['elementor'],
+    scripts: [/elementor/i]
+  },
+
+  // --- BUILD & FERRAMENTAL ---
+  {
+    name: 'Vite',
+    category: 'Build & Ferramental',
+    runtimeKeys: ['vite'],
+    scripts: [/@vite\/client/i, /\/assets\/index-[a-zA-Z0-9_-]+\.js/i]
+  },
+  {
+    name: 'Webpack',
+    category: 'Build & Ferramental',
+    scripts: [/webpack/i]
+  },
+
+  // --- UI, CSS & ESTILOS ---
+  {
+    name: 'Tailwind CSS',
+    category: 'UI & Estilos',
+    domFlags: ['tailwind'],
+    links: [/tailwind/i]
+  },
+  {
+    name: 'Bootstrap',
+    category: 'UI & Estilos',
+    runtimeKeys: ['bootstrap'],
+    links: [/bootstrap/i],
+    scripts: [/bootstrap(\.bundle)?(\.min)?\.js/i],
+    versionExtractor: (p) => {
+      const src = p.scriptSrcs.find((s) => /bootstrap(\.bundle)?(\.min)?\.js/i.test(s));
+      const m = src?.match(/bootstrap(?:[-.](\d+\.\d+\.\d+))?/i);
+      return m ? m[1] : undefined;
+    }
+  },
+  {
+    name: 'Lucide Icons',
+    category: 'UI & Estilos',
+    domFlags: ['lucide']
+  },
+
+  // --- WEB SERVERS, CLOUD & CDN ---
+  {
+    name: 'Cloudflare',
+    category: 'Web Servers & CDN',
+    headers: { 'cf-ray': /.+/, server: /cloudflare/i }
+  },
+  {
+    name: 'Hostinger CDN',
+    category: 'Web Servers & CDN',
+    headers: { server: /hostinger/i, 'x-hsh-cache': /.+/ }
+  },
+  {
+    name: 'Hostinger',
+    category: 'Web Servers & CDN',
+    headers: { server: /hostinger/i },
+    implies: ['Hostinger CDN']
+  },
+  {
+    name: 'Nginx',
+    category: 'Web Servers & CDN',
+    headers: { server: /nginx/i }
+  },
+  {
+    name: 'Apache HTTP Server',
+    category: 'Web Servers & CDN',
+    headers: { server: /apache/i }
+  },
+  {
+    name: 'Vercel',
+    category: 'Web Servers & CDN',
+    headers: { 'x-vercel-id': /.+/ },
+    scripts: [/\.vercel\.app/i]
+  },
+
+  // --- ANALYTICS & TAGS ---
+  {
+    name: 'Google Analytics',
+    category: 'Analytics & Tags',
+    runtimeKeys: ['ga'],
+    scripts: [/google-analytics\.com/i]
+  },
+  {
+    name: 'Google Tag Manager',
+    category: 'Analytics & Tags',
+    runtimeKeys: ['gtm'],
+    scripts: [/googletagmanager\.com/i]
+  },
+  {
+    name: 'Meta Pixel',
+    category: 'Analytics & Tags',
+    runtimeKeys: ['fbPixel'],
+    scripts: [/connect\.facebook\.net/i]
+  },
+  {
+    name: 'Hotmart Checkout',
+    category: 'Analytics & Tags',
+    scripts: [/hotmart\.com/i, /hotmart\.js/i]
+  },
+
+  // --- BACKEND & LINGUAGENS ---
+  {
+    name: 'PHP',
+    category: 'Backend & Linguagens',
+    url: /\.php(\?|$)/i,
+    headers: { 'x-powered-by': /php/i, 'set-cookie': /phpsessid/i },
+    versionExtractor: (_p, headers) => {
+      const match = (headers['x-powered-by'] || '').match(/php\/([\d.]+)/i);
+      return match ? match[1] : undefined;
+    }
+  },
+  {
+    name: 'ASP.NET',
+    category: 'Backend & Linguagens',
+    url: /\.aspx?(\?|$)/i,
+    headers: { 'x-powered-by': /asp\.net/i, 'set-cookie': /asp\.net_sessionid/i }
+  },
+  {
+    name: 'Python / Django',
+    category: 'Backend & Linguagens',
+    headers: { 'set-cookie': /(csrftoken|sessionid)/i }
+  }
+];
+
+export class TechFingerprintEngine {
+  public static analyze(
+    probe: PageProbePayload,
+    headers: Record<string, string>,
+    pageUrl: string = ''
+  ): TechMatch[] {
+    const matches: Map<string, TechMatch> = new Map();
+    const impliedList: string[] = [];
+
+    const addMatch = (name: string, category: TechCategory, version?: string) => {
       if (!matches.has(name)) {
         const vulns = CVEScanner.scan(name, version);
-        matches.set(name, { name, category, version, confidence, vulnerabilities: vulns });
+        matches.set(name, { name, category, version, confidence: 100, vulnerabilities: vulns });
       } else if (version && !matches.get(name)?.version) {
         const existing = matches.get(name)!;
         existing.version = version;
@@ -37,137 +367,72 @@ export class TechFingerprintEngine {
       }
     };
 
-    // 1. Frameworks JavaScript (Runtime e Bundles Estáticos)
-    if (probe.runtimeVars.react || probe.domFlags.reactRoot || probe.scriptSrcs.some(s => /react(-dom)?[\.-]/i.test(s))) {
-      addTech('React', 'Framework JavaScript', typeof probe.runtimeVars.reactVersion === 'string' ? probe.runtimeVars.reactVersion : undefined);
-    }
+    for (const rule of TECH_CATALOG) {
+      let isMatch = false;
 
-    if (probe.runtimeVars.nextjs || probe.domFlags.nextScript || probe.scriptSrcs.some(s => s.includes('/_next/static/'))) {
-      addTech('Next.js', 'Framework JavaScript');
-      addTech('React', 'Framework JavaScript');
-    }
-
-    if (probe.runtimeVars.vue || probe.domFlags.vueAttr || probe.scriptSrcs.some(s => /vue(\.runtime)?[\.-]/i.test(s))) {
-      addTech('Vue.js', 'Framework JavaScript', typeof probe.runtimeVars.vueVersion === 'string' ? probe.runtimeVars.vueVersion : undefined);
-    }
-
-    if (probe.runtimeVars.nuxt || probe.scriptSrcs.some(s => s.includes('/_nuxt/'))) {
-      addTech('Nuxt.js', 'Framework JavaScript');
-      addTech('Vue.js', 'Framework JavaScript');
-    }
-
-    if (probe.runtimeVars.angular || probe.domFlags.ngVersion) {
-      addTech('Angular', 'Framework JavaScript', typeof probe.runtimeVars.angularVersion === 'string' ? probe.runtimeVars.angularVersion : undefined);
-    }
-
-    if (probe.domFlags.astro || probe.scriptSrcs.some(s => s.includes('_astro/'))) {
-      addTech('Astro', 'Framework JavaScript');
-    }
-
-    if (probe.runtimeVars.jquery || probe.scriptSrcs.some(s => /jquery[-.]/i.test(s))) {
-      let ver = typeof probe.runtimeVars.jqueryVersion === 'string' ? probe.runtimeVars.jqueryVersion : undefined;
-      if (!ver) {
-        const s = probe.scriptSrcs.find(src => /jquery[-.]/i.test(src));
-        const m = s?.match(/jquery[-.](\d+\.\d+\.\d+)/i);
-        if (m) ver = m[1];
+      // 1. DOM Flags
+      if (rule.domFlags && rule.domFlags.some((f) => probe.domFlags[f])) {
+        isMatch = true;
       }
-      addTech('jQuery', 'Framework JavaScript', ver);
+
+      // 2. Runtime Globals
+      if (!isMatch && rule.runtimeKeys && rule.runtimeKeys.some((k) => !!probe.runtimeVars[k])) {
+        isMatch = true;
+      }
+
+      // 3. Scripts
+      if (!isMatch && rule.scripts && probe.scriptSrcs.some((src) => rule.scripts!.some((rgx) => rgx.test(src)))) {
+        isMatch = true;
+      }
+
+      // 4. Links
+      if (!isMatch && rule.links && probe.linkHrefs.some((href) => rule.links!.some((rgx) => rgx.test(href)))) {
+        isMatch = true;
+      }
+
+      // 5. URL
+      if (!isMatch && rule.url && rule.url.test(pageUrl)) {
+        isMatch = true;
+      }
+
+      // 6. Headers
+      if (!isMatch && rule.headers) {
+        for (const [hKey, hRgx] of Object.entries(rule.headers)) {
+          const val = headers[hKey.toLowerCase()];
+          if (val && hRgx.test(val)) {
+            isMatch = true;
+            break;
+          }
+        }
+      }
+
+      // 7. Metas
+      if (!isMatch && rule.meta) {
+        for (const [mKey, mRgx] of Object.entries(rule.meta)) {
+          const val = probe.metaTags[mKey.toLowerCase()];
+          if (val && mRgx.test(val)) {
+            isMatch = true;
+            break;
+          }
+        }
+      }
+
+      if (isMatch) {
+        const version = rule.versionExtractor ? rule.versionExtractor(probe, headers) : undefined;
+        addMatch(rule.name, rule.category, version);
+
+        if (rule.implies) {
+          impliedList.push(...rule.implies);
+        }
+      }
     }
 
-    // 2. Construtores de Landing Pages & CMS
-    if (probe.domFlags.webflow || probe.scriptSrcs.some(s => s.includes('webflow.com') || s.includes('uploads-ssl.webflow.com'))) {
-      addTech('Webflow', 'CMS & Plataformas');
-    }
-
-    if (probe.domFlags.framer || probe.scriptSrcs.some(s => s.includes('framer.com') || s.includes('framerstatic.com'))) {
-      addTech('Framer', 'CMS & Plataformas');
-    }
-
-    const generator = probe.metaTags['generator'] || '';
-    if (generator.toLowerCase().includes('wordpress') || probe.scriptSrcs.some(s => s.includes('/wp-content/') || s.includes('/wp-includes/'))) {
-      const match = generator.match(/WordPress\s*([\d.]+)/i);
-      addTech('WordPress', 'CMS & Plataformas', match ? match[1] : undefined);
-    }
-
-    if (probe.domFlags.elementor || probe.scriptSrcs.some(s => s.includes('elementor'))) {
-      addTech('Elementor', 'CMS & Plataformas');
-    }
-
-    // 3. Build & Bundlers
-    if (probe.runtimeVars.vite || probe.scriptSrcs.some(s => s.includes('@vite/client') || /\/assets\/index-[a-zA-Z0-9_-]+\.js/.test(s))) {
-      addTech('Vite', 'Build & Ferramental');
-    }
-
-    if (probe.scriptSrcs.some(s => /webpack/i.test(s)) || probe.inlinePatterns.some(p => p.includes('webpackChunk'))) {
-      addTech('Webpack', 'Build & Ferramental');
-    }
-
-    // 4. UI, CSS & Estilos
-    if (probe.domFlags.tailwind || probe.linkHrefs.some(l => l.includes('tailwind')) || probe.inlinePatterns.some(p => p.includes('tailwindcss'))) {
-      addTech('Tailwind CSS', 'UI & Estilos');
-    }
-
-    if (probe.runtimeVars.bootstrap || probe.linkHrefs.some(l => l.includes('bootstrap')) || probe.scriptSrcs.some(s => /bootstrap(\.bundle)?(\.min)?\.js/i.test(s))) {
-      let bVer: string | undefined;
-      const bSrc = probe.scriptSrcs.find(s => /bootstrap(\.bundle)?(\.min)?\.js/i.test(s));
-      const bMatch = bSrc?.match(/bootstrap(?:[-.](\d+\.\d+\.\d+))?/i);
-      if (bMatch && bMatch[1]) bVer = bMatch[1];
-      addTech('Bootstrap', 'UI & Estilos', bVer);
-    }
-
-    if (probe.domFlags.lucide) {
-      addTech('Lucide Icons', 'UI & Estilos');
-    }
-
-    // 5. Infraestrutura & CDNs (Headers e Redes)
-    const serverHeader = (headers['server'] || '').toLowerCase();
-    if (headers['cf-ray'] || serverHeader.includes('cloudflare')) {
-      addTech('Cloudflare', 'Web Servers & CDN');
-    }
-
-    if (serverHeader.includes('nginx')) {
-      addTech('Nginx', 'Web Servers & CDN');
-    } else if (serverHeader.includes('apache')) {
-      addTech('Apache HTTP Server', 'Web Servers & CDN');
-    }
-
-    if (headers['x-vercel-id'] || probe.scriptSrcs.some(s => s.includes('.vercel.app'))) {
-      addTech('Vercel', 'Web Servers & CDN');
-    }
-
-    // 6. Analytics & Marketing
-    if (probe.runtimeVars.gtm || probe.runtimeVars.ga || probe.scriptSrcs.some(s => s.includes('googletagmanager.com') || s.includes('google-analytics.com'))) {
-      addTech('Google Analytics / GTM', 'Analytics & Tags');
-    }
-
-    if (probe.runtimeVars.fbPixel || probe.scriptSrcs.some(s => s.includes('connect.facebook.net'))) {
-      addTech('Meta Pixel', 'Analytics & Tags');
-    }
-
-    if (probe.scriptSrcs.some(s => s.includes('hotmart.com') || s.includes('hotmart.js'))) {
-      addTech('Hotmart Checkout', 'Analytics & Tags');
-    }
-
-    // 7. Linguagens & Ambientes de Backend (URL, Headers e Cookies)
-    const setCookie = (headers['set-cookie'] || '').toLowerCase();
-    const xPoweredBy = (headers['x-powered-by'] || '').toLowerCase();
-
-    // Detecção de PHP
-    if (/\.php(\?|$)/i.test(pageUrl) || xPoweredBy.includes('php') || setCookie.includes('phpsessid')) {
-      let phpVer: string | undefined;
-      const match = xPoweredBy.match(/php\/([\d.]+)/i);
-      if (match) phpVer = match[1];
-      addTech('PHP', 'Backend & Linguagens', phpVer);
-    }
-
-    // Detecção de ASP.NET
-    if (/\.aspx?(\?|$)/i.test(pageUrl) || xPoweredBy.includes('asp.net') || setCookie.includes('asp.net_sessionid')) {
-      addTech('ASP.NET', 'Backend & Linguagens');
-    }
-
-    // Detecção de Python / Django
-    if (setCookie.includes('csrftoken') || setCookie.includes('sessionid')) {
-      addTech('Python / Django', 'Backend & Linguagens');
+    // Processa dependências inferidas (ex: Angular -> TypeScript)
+    for (const impliedName of impliedList) {
+      const rule = TECH_CATALOG.find((r) => r.name === impliedName);
+      if (rule) {
+        addMatch(rule.name, rule.category);
+      }
     }
 
     return Array.from(matches.values());

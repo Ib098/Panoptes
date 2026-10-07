@@ -78,7 +78,7 @@ chrome.webRequest.onResponseStarted.addListener(
   { urls: ['<all_urls>'] }
 );
 
-// 3. Sonda de DOM e Runtime
+// 3. Sonda Expandida de DOM e Runtime
 function runtimeProbeWorker(): PageProbePayload {
   const metaTags: Record<string, string> = {};
   document.querySelectorAll('meta').forEach((m) => {
@@ -107,11 +107,12 @@ function runtimeProbeWorker(): PageProbePayload {
   };
 
   const runtimeVars: Record<string, string | boolean | undefined> = {
+    // Frameworks
     react: !!win.React || !!win.__REACT_DEVTOOLS_GLOBAL_HOOK__,
     reactVersion: getObjVersion(win.React, 'version'),
     vue: !!win.Vue || !!win.__VUE__,
     vueVersion: getObjVersion(win.Vue, 'version'),
-    angular: !!win.angular,
+    angular: !!win.angular || !!win.ng,
     angularVersion: document.querySelector('[ng-version]')?.getAttribute('ng-version') || undefined,
     nextjs: !!win.__NEXT_DATA__,
     nuxt: !!win.__NUXT__,
@@ -119,6 +120,22 @@ function runtimeProbeWorker(): PageProbePayload {
     jqueryVersion: (win.jQuery as { fn?: { jquery?: string } })?.fn?.jquery || (win.$ as { fn?: { jquery?: string } })?.fn?.jquery,
     vite: !!win.__vite_plugin_react_preamble_installed__,
     bootstrap: !!win.bootstrap,
+    
+    // Utilitários & Bibliotecas
+    lodash: !!win._ && typeof (win._ as { VERSION?: string }).VERSION === 'string',
+    lodashVersion: (win._ as { VERSION?: string })?.VERSION,
+    katex: !!win.katex,
+    katexVersion: getObjVersion(win.katex, 'version'),
+    quill: !!win.Quill,
+    quillVersion: getObjVersion(win.Quill, 'version'),
+    marked: !!win.marked,
+    litHtml: !!win.litHtml || !!win.litHtmlVersions,
+    litHtmlVersion: Array.isArray(win.litHtmlVersions) ? (win.litHtmlVersions[0] as string) : undefined,
+    xregexp: !!win.XRegExp,
+    xregexpVersion: getObjVersion(win.XRegExp, 'version'),
+    closureLibrary: !!win.goog && typeof (win.goog as { isDef?: unknown }).isDef === 'function',
+
+    // Analytics & Tags
     gtm: !!win.google_tag_manager,
     ga: !!win.ga || !!win.gtag,
     fbPixel: !!win.fbq
@@ -137,7 +154,15 @@ function runtimeProbeWorker(): PageProbePayload {
       !!document.querySelector('[class*="flex"], [class*="grid"], [class*="bg-"]') &&
       (document.documentElement.className.includes('tw-') || !!document.querySelector('[class*="text-"]') || !!document.querySelector('[class*="hover:"]'))
     ),
-    lucide: !!document.querySelector('[data-lucide]') || !!document.querySelector('svg.lucide')
+    lucide: !!document.querySelector('[data-lucide]') || !!document.querySelector('svg.lucide'),
+    
+    // Otimizações, Protocolos e Terceiros
+    pwa: !!document.querySelector('link[rel="manifest"]'),
+    openGraph: !!document.querySelector('meta[property^="og:"]'),
+    priorityHints: !!document.querySelector('[fetchpriority]'),
+    quill: !!document.querySelector('.ql-editor') || !!document.querySelector('.ql-container'),
+    whatsappChat: !!document.querySelector('a[href*="whatsapp.com"], a[href*="wa.me"]'),
+    leadster: !!document.querySelector('[id*="leadster"], [class*="leadster"]')
   };
 
   return { metaTags, scriptSrcs, linkHrefs, domFlags, runtimeVars, inlinePatterns };
@@ -178,7 +203,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status === 'complete') runTechExtraction(tabId);
 });
 
-// 5. Mensageria
+// 5. Mensageria com a Interface
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === 'GET_TAB_AUDIT') {
     const tabId = message.tabId as number;
