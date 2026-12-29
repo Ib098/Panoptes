@@ -1,5 +1,5 @@
 import type { SecurityReport } from '../engines/headers-analyzer';
-import type { TechMatch } from '../engines/tech-fingerprint';
+import type { TechCategory, TechMatch } from '../engines/tech-fingerprint';
 import type { ShodanHostData } from '../services/shodan-client';
 
 export type AllowedProtocol = 'http:' | 'https:';
@@ -13,6 +13,15 @@ export interface TargetContext {
   isLocalOrPrivate: boolean;
 }
 
+export type ScopeAuditAction = 'CONFIRMED' | 'REVOKED' | 'AUTO_REVOKED' | 'EXPIRED';
+
+export type ScopeRevokeReason =
+  | 'user_action'
+  | 'origin_changed'
+  | 'tab_closed'
+  | 'restricted_url'
+  | 'ttl_expired';
+
 export interface ScopeAuthorization {
   tabId: number;
   origin: string;
@@ -20,6 +29,174 @@ export interface ScopeAuthorization {
   confirmedAt: number;
   expiresAt: number;
   ackVersion: 'v1';
+  ticketRef?: string;
+}
+
+export interface ScopeAuditLogEntry {
+  id?: number;
+  timestamp: number;
+  action: ScopeAuditAction;
+  origin: string;
+  hostname: string;
+  tabId: number;
+  ticketRef?: string;
+  reason?: ScopeRevokeReason;
+  expiresAt?: number;
+  ackVersion: 'v1';
+}
+
+export interface AuditLogQueryOptions {
+  origin?: string;
+  limit?: number;
+}
+
+export type CookieSameSite = 'Strict' | 'Lax' | 'None' | 'Missing' | 'Invalid';
+export type CookieRiskLevel = 'OK' | 'BAIXA' | 'MÉDIA' | 'ALTA';
+
+export type CookieIssueCode =
+  | 'SAMESITE_NONE_WITHOUT_SECURE'
+  | 'MISSING_SECURE'
+  | 'MISSING_HTTPONLY'
+  | 'MISSING_SAMESITE'
+  | 'INVALID_SAMESITE'
+  | 'INVALID_SECURITY_PREFIX';
+
+export interface CookieIssue {
+  code: CookieIssueCode;
+  severity: Exclude<CookieRiskLevel, 'OK'>;
+  message: string;
+}
+
+export interface CookieSecurityAssessment {
+  name: string;
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite: CookieSameSite;
+  isLikelySession: boolean;
+  riskLevel: CookieRiskLevel;
+  issues: CookieIssue[];
+}
+
+export type CookieSecurityEntry = CookieSecurityAssessment;
+
+export interface CookieSecurityReport {
+  totalObserved: number;
+  compliantCount: number;
+  highRiskCount: number;
+  mediumRiskCount: number;
+  lowRiskCount: number;
+  overallRisk: CookieRiskLevel;
+  cookies: CookieSecurityAssessment[];
+}
+
+export type CookieSecuritySummary = CookieSecurityReport;
+
+export const REPORT_SCHEMA_VERSION = '1.0.0' as const;
+
+export interface ExportedCveFinding {
+  source: 'tech-fingerprint' | 'shodan-osint';
+  technology?: string;
+  version?: string;
+  cveId: string;
+  severity?: 'BAIXA' | 'MÉDIA' | 'ALTA' | 'CRÍTICA';
+  affectedVersions?: string;
+  summary?: string;
+}
+
+export interface PanoptesExportReportV1 {
+  schemaVersion: typeof REPORT_SCHEMA_VERSION;
+  tool: {
+    name: 'Panoptes Inspector';
+    version: string;
+  };
+  exportedAt: string;
+  target: {
+    tabId: number;
+    url: string;
+    origin: string;
+    hostname: string;
+    rootDomain: string;
+    ip: string | null;
+    statusCode: number;
+    auditedAt: string;
+  };
+  headers: {
+    grade: SecurityReport['grade'];
+    scorePercentage: number;
+    totalScore: number;
+    maxPossibleScore: number;
+    assessments: Array<{
+      name: string;
+      present: boolean;
+      value: string | null;
+      score: number;
+      maxScore: number;
+      description: string;
+    }>;
+  };
+  cookies: CookieSecurityReport;
+  technologies: Array<{
+    name: string;
+    category: TechCategory;
+    version?: string;
+    confidence: number;
+    evidenceSources: string[];
+    vulnerabilityCount: number;
+  }>;
+  cves: ExportedCveFinding[];
+  osint: {
+    available: boolean;
+    source?: ShodanHostData['source'];
+    ip?: string;
+    org?: string;
+    isp?: string;
+    asn?: string;
+    ports: number[];
+    hostnames: string[];
+    vulns: string[];
+    lastUpdate?: string;
+  };
+  subdomains: {
+    count: number;
+    items: string[];
+  };
+  recon: {
+    scope: {
+      authorized: boolean;
+      origin?: string;
+      confirmedAt?: string;
+      expiresAt?: string;
+      ticketRef?: string;
+      ackVersion?: 'v1';
+    };
+    surface?: {
+      extractedAt: string;
+      pageUrl: string;
+      truncated: boolean;
+      stats: SurfaceReport['stats'];
+      links: SurfaceLink[];
+      emails: SurfaceEmail[];
+      endpoints: SurfaceEndpoint[];
+    };
+    jsEndpoints?: {
+      checkedAt: string;
+      scriptsScanned: number;
+      scriptsFailed: number;
+      truncated: boolean;
+      endpoints: SurfaceEndpoint[];
+    };
+    publicFiles?: {
+      checkedAt: string;
+      results: Record<PublicFileKind, Omit<PublicFileResult, 'preview'> & { preview?: string }>;
+    };
+  };
+}
+
+export type ExportReportPayload = PanoptesExportReportV1;
+
+export interface ExportOptions {
+  toolVersion?: string;
+  now?: number;
 }
 
 export interface LocalBridgeConfig {
@@ -182,6 +359,7 @@ export interface TabAuditState {
   technologies: TechMatch[];
   rawHeaders: Record<string, string>;
   cookieNames?: string[];
+  cookieSecurity?: CookieSecurityReport;
   osint?: ShodanHostData;
   subdomains?: string[];
   recon?: TabReconState;
@@ -193,11 +371,12 @@ export type RuntimeMessage =
   | { type: 'FORCE_EXTRACT'; tabId: number }
   | { type: 'FETCH_OSINT'; tabId: number; expectedOrigin: string; ip: string }
   | { type: 'FETCH_SUBDOMAINS'; tabId: number; expectedOrigin: string; hostname: string }
-  | { type: 'CONFIRM_SCOPE'; tabId: number; expectedOrigin: string }
+  | { type: 'CONFIRM_SCOPE'; tabId: number; expectedOrigin: string; ticketRef?: string }
   | { type: 'REVOKE_SCOPE'; tabId: number; expectedOrigin: string }
   | { type: 'RUN_SURFACE_EXTRACT'; tabId: number; expectedOrigin: string }
   | { type: 'RUN_JS_ENDPOINTS'; tabId: number; expectedOrigin: string }
-  | { type: 'CHECK_PUBLIC_FILES'; tabId: number; expectedOrigin: string };
+  | { type: 'CHECK_PUBLIC_FILES'; tabId: number; expectedOrigin: string }
+  | { type: 'GET_AUDIT_LOG'; origin?: string; limit?: number };
 
 export interface ActionResponse<T> {
   ok: boolean;

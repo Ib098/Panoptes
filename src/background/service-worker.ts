@@ -1,6 +1,8 @@
+import { CookieAnalyzer } from '../core/engines/cookie-analyzer';
 import { HeadersAnalyzer } from '../core/engines/headers-analyzer';
 import { collectSurfaceSnapshot, SurfaceExtractor } from '../core/engines/surface-extractor';
 import { TechFingerprintEngine, type PageProbePayload } from '../core/engines/tech-fingerprint';
+import { AuditLogDB } from '../core/services/audit-log-db';
 import { ConfigManager } from '../core/services/config-manager';
 import { PublicFilesChecker } from '../core/services/public-files-checker';
 import { ScopeManager } from '../core/services/scope-manager';
@@ -11,7 +13,9 @@ import type {
   JsEndpointsReport,
   PublicFilesReport,
   RuntimeMessage,
+  ScopeAuditLogEntry,
   ScopeAuthorization,
+  ScopeRevokeReason,
   SurfaceReport,
   TabAuditState
 } from '../core/types/audit';
@@ -30,11 +34,25 @@ chrome.sidePanel
   .setPanelBehavior({ openPanelOnActionClick: true })
   .catch((error: unknown) => console.error(error));
 
-function scheduleScopeClear(tabId: number): Promise<void> {
+function scheduleScopeClear(tabId: number, reason: ScopeRevokeReason): Promise<void> {
   const previous = pendingScopeClears.get(tabId) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
-    .then(() => ScopeManager.clearTab(tabId))
+    .then(async () => {
+      const revokedScope = await ScopeManager.clearTab(tabId);
+      if (revokedScope) {
+        await AuditLogDB.record({
+          timestamp: Date.now(),
+          action: reason === 'user_action' ? 'REVOKED' : 'AUTO_REVOKED',
+          origin: revokedScope.origin,
+          hostname: revokedScope.hostname,
+          tabId: revokedScope.tabId,
+          ticketRef: revokedScope.ticketRef,
+          reason,
+          ackVersion: 'v1'
+        });
+      }
+    })
     .catch(() => undefined)
     .finally(() => {
       if (pendingScopeClears.get(tabId) === next) {
@@ -52,16 +70,9 @@ async function waitPendingScopeClear(tabId: number): Promise<void> {
   }
 }
 
-async function clearTabState(tabId: number): Promise<void> {
+async function clearTabState(tabId: number, reason: ScopeRevokeReason = 'restricted_url'): Promise<void> {
   auditCache.delete(tabId);
-  await scheduleScopeClear(tabId);
-}
-
-function extractCookieName(setCookieValue: string): string | null {
-  const eqIndex = setCookieValue.indexOf('=');
-  if (eqIndex <= 0) return null;
-  const name = setCookieValue.slice(0, eqIndex).trim();
-  return name || null;
+  await scheduleScopeClear(tabId, reason);
 }
 
 function getOrResetRecon(audit: TabAuditState, origin: string) {
@@ -89,15 +100,14 @@ chrome.webRequest.onHeadersReceived.addListener(
     }
 
     const rawHeaders: Record<string, string> = {};
-    const cookieNamesSet = new Set<string>();
+    const setCookieHeaders: string[] = [];
 
     if (details.responseHeaders) {
       for (const h of details.responseHeaders) {
         if (!h.name || !h.value) continue;
         const lowerName = h.name.toLowerCase();
         if (lowerName === 'set-cookie') {
-          const cookieName = extractCookieName(h.value);
-          if (cookieName) cookieNamesSet.add(cookieName);
+          setCookieHeaders.push(h.value);
           continue; // Nunca persiste valores sensíveis de cookies em rawHeaders
         }
         rawHeaders[lowerName] = h.value;
@@ -106,14 +116,19 @@ chrome.webRequest.onHeadersReceived.addListener(
 
     const target = TargetValidator.parseTarget(details.url);
     const newOrigin = target?.origin || '';
+    const isHttpsOrigin = target?.protocol === 'https:';
     const report = HeadersAnalyzer.analyze(rawHeaders);
     const existing = auditCache.get(details.tabId);
     const sameOrigin = Boolean(existing && newOrigin && existing.origin === newOrigin);
-    const cookieNames = Array.from(cookieNamesSet);
+    const parsedCookies = CookieAnalyzer.analyze(setCookieHeaders, isHttpsOrigin);
+    const cookieSecurity = sameOrigin
+      ? CookieAnalyzer.mergeReports(existing?.cookieSecurity, parsedCookies)
+      : parsedCookies;
+    const cookieNames = cookieSecurity.cookies.map((c) => c.name);
 
     if (!sameOrigin) {
       // QA-05: fila determinística aguardada por qualquer leitura/escrita de escopo na aba
-      void scheduleScopeClear(details.tabId);
+      void scheduleScopeClear(details.tabId, 'origin_changed');
       auditCache.set(details.tabId, {
         tabId: details.tabId,
         navigationId: (existing?.navigationId ?? 0) + 1,
@@ -124,6 +139,7 @@ chrome.webRequest.onHeadersReceived.addListener(
         technologies: [],
         rawHeaders,
         cookieNames,
+        cookieSecurity,
         timestamp: Date.now()
       });
     } else if (existing) {
@@ -138,6 +154,7 @@ chrome.webRequest.onHeadersReceived.addListener(
         technologies: existing.technologies,
         rawHeaders,
         cookieNames,
+        cookieSecurity,
         osint: existing.osint,
         subdomains: existing.subdomains,
         recon: existing.recon,
@@ -148,7 +165,7 @@ chrome.webRequest.onHeadersReceived.addListener(
     return undefined;
   },
   { urls: ['<all_urls>'] },
-  ['responseHeaders']
+  ['responseHeaders', 'extraHeaders']
 );
 
 // 2. Interceptação Passiva do IP da Conexão
@@ -293,7 +310,8 @@ async function runTechExtraction(tabId: number): Promise<void> {
       const recon = getOrResetRecon(currentAudit, target.origin);
       recon.scope = scope;
     } else {
-      await scheduleScopeClear(tabId);
+      await scheduleScopeClear(tabId, 'origin_changed');
+      const cookieSecurity = CookieAnalyzer.emptyReport();
       auditCache.set(tabId, {
         tabId,
         navigationId: (currentAudit?.navigationId ?? 0) + 1,
@@ -303,7 +321,8 @@ async function runTechExtraction(tabId: number): Promise<void> {
         report: HeadersAnalyzer.analyze(headers),
         technologies,
         rawHeaders: headers,
-        cookieNames,
+        cookieNames: [],
+        cookieSecurity,
         recon: {
           origin: target.origin,
           scope: null,
@@ -638,7 +657,17 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
           return;
         }
 
-        const auth = await ScopeManager.confirmScope(message.tabId, tabTarget.origin);
+        const auth = await ScopeManager.confirmScope(message.tabId, tabTarget.origin, message.ticketRef);
+        await AuditLogDB.record({
+          timestamp: auth.confirmedAt,
+          action: 'CONFIRMED',
+          origin: auth.origin,
+          hostname: auth.hostname,
+          tabId: auth.tabId,
+          ticketRef: auth.ticketRef,
+          expiresAt: auth.expiresAt,
+          ackVersion: 'v1'
+        });
         const current = auditCache.get(message.tabId);
         if (current && current.origin === auth.origin) {
           const recon = getOrResetRecon(current, auth.origin);
@@ -660,7 +689,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
 
   if (message.type === 'REVOKE_SCOPE') {
     (async (): Promise<void> => {
-      await scheduleScopeClear(message.tabId);
+      await scheduleScopeClear(message.tabId, 'user_action');
       const current = auditCache.get(message.tabId);
       if (current && current.origin === message.expectedOrigin) {
         const recon = getOrResetRecon(current, message.expectedOrigin);
@@ -668,6 +697,18 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
         recon.lastUpdated = Date.now();
       }
       const resp: ActionResponse<null> = { ok: true, data: null };
+      sendResponse(resp);
+    })();
+    return true;
+  }
+
+  if (message.type === 'GET_AUDIT_LOG') {
+    (async (): Promise<void> => {
+      const entries = await AuditLogDB.query({
+        origin: message.origin,
+        limit: message.limit
+      });
+      const resp: ActionResponse<ScopeAuditLogEntry[]> = { ok: true, data: entries };
       sendResponse(resp);
     })();
     return true;
@@ -692,5 +733,5 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  void clearTabState(tabId);
+  void clearTabState(tabId, 'tab_closed');
 });

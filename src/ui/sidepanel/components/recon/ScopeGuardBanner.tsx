@@ -10,7 +10,7 @@ interface ScopeGuardBannerProps {
   loading: boolean;
   error: string | null;
   highlighted?: boolean;
-  onConfirm: () => void;
+  onConfirm: (ticketRef?: string) => void;
   onRevoke: () => void;
 }
 
@@ -96,33 +96,40 @@ export const ScopeGuardBanner: React.FC<ScopeGuardBannerProps> = ({
       </div>
 
       {isAuthorized && scope ? (
-        <div style={{ marginTop: '0.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', color: '#6ee7b7', fontSize: '0.625rem' }}>
-            <Clock style={{ width: '0.75rem', height: '0.75rem' }} />
-            <span>Válido até {formatExpirationTime(scope.expiresAt)}</span>
+        <div style={{ marginTop: '0.5rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', color: '#6ee7b7', fontSize: '0.625rem' }}>
+              <Clock style={{ width: '0.75rem', height: '0.75rem' }} />
+              <span>Válido até {formatExpirationTime(scope.expiresAt)}</span>
+            </div>
+            <button
+              type="button"
+              onClick={onRevoke}
+              disabled={loading}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.25rem',
+                padding: '0.25rem 0.5rem',
+                backgroundColor: '#334155',
+                color: '#f8fafc',
+                border: '1px solid #475569',
+                borderRadius: '0.25rem',
+                fontSize: '0.625rem',
+                fontWeight: 700,
+                cursor: loading ? 'not-allowed' : 'pointer',
+                opacity: loading ? 0.6 : 1
+              }}
+            >
+              <Lock style={{ width: '0.625rem', height: '0.625rem' }} />
+              Revogar Escopo
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onRevoke}
-            disabled={loading}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.25rem',
-              padding: '0.25rem 0.5rem',
-              backgroundColor: '#334155',
-              color: '#f8fafc',
-              border: '1px solid #475569',
-              borderRadius: '0.25rem',
-              fontSize: '0.625rem',
-              fontWeight: 700,
-              cursor: loading ? 'not-allowed' : 'pointer',
-              opacity: loading ? 0.6 : 1
-            }}
-          >
-            <Lock style={{ width: '0.625rem', height: '0.625rem' }} />
-            Revogar Escopo
-          </button>
+          {scope.ticketRef && (
+            <div style={{ marginTop: '0.375rem', fontSize: '0.5625rem', color: '#94a3b8', wordBreak: 'break-all' }}>
+              Ticket: <span style={{ color: '#cbd5e1' }}>{scope.ticketRef}</span>
+            </div>
+          )}
         </div>
       ) : (
         <div style={{ marginTop: '0.5rem' }}>
@@ -186,7 +193,7 @@ export const ScopeGuardBanner: React.FC<ScopeGuardBannerProps> = ({
 
           <button
             type="button"
-            onClick={onConfirm}
+            onClick={() => onConfirm(ticketRef.trim() || undefined)}
             disabled={!checked || loading}
             style={{
               width: '100%',

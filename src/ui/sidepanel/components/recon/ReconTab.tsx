@@ -13,7 +13,7 @@ interface ReconTabProps {
   tabId: number;
   audit: TabAuditState;
   slice: TabPanelSlice;
-  onConfirmScope: (origin: string) => void;
+  onConfirmScope: (origin: string, ticketRef?: string) => void;
   onRevokeScope: (origin: string) => void;
   onRunSurface: (origin: string) => void;
   onRunJsEndpoints: (origin: string) => void;
@@ -99,7 +99,7 @@ export const ReconTab: React.FC<ReconTabProps> = ({
         loading={slice.loadingScope}
         error={slice.scopeError}
         highlighted={highlightScope}
-        onConfirm={() => onConfirmScope(target.origin)}
+        onConfirm={(ticketRef) => onConfirmScope(target.origin, ticketRef)}
         onRevoke={() => onRevokeScope(target.origin)}
       />
 

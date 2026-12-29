@@ -16,11 +16,14 @@ import {
   Activity,
   Key,
   Network,
-  Radar
+  Radar,
+  History,
+  Download
 } from 'lucide-react';
 import type { TechMatch } from '../../core/engines/tech-fingerprint';
 import type { ShodanHostData } from '../../core/services/shodan-client';
 import { ConfigManager } from '../../core/services/config-manager';
+import { ReportExporter } from '../../core/services/report-exporter';
 import { TargetValidator } from '../../core/utils/target-validator';
 import type {
   ActionResponse,
@@ -32,6 +35,13 @@ import type {
 } from '../../core/types/audit';
 import { createEmptyTabSlice, useAuditStore } from './store/useAuditStore';
 import { ReconTab } from './components/recon/ReconTab';
+import { CookieSecuritySection } from './components/CookieSecuritySection';
+import { AuditLogModal } from './components/AuditLogModal';
+import {
+  buildSafeExportFilename,
+  triggerReportDownload,
+  type ExportFormat
+} from './utils/download-report';
 
 const App: React.FC = () => {
   const activeTabId = useAuditStore((s) => s.activeTabId);
@@ -56,9 +66,12 @@ const App: React.FC = () => {
     activeSectionRef.current = activeSection;
   }, [activeSection]);
 
-  // Estado Configurações
+  // Estado Configurações e Modais
   const [showSettings, setShowSettings] = useState(false);
+  const [showAuditLog, setShowAuditLog] = useState(false);
   const [shodanKeyInput, setShodanKeyInput] = useState('');
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   useEffect(() => {
     ConfigManager.getShodanKey().then((key) => {
@@ -229,7 +242,7 @@ const App: React.FC = () => {
     triggerSubdomainScan
   ]);
 
-  const handleConfirmScope = useCallback((expectedOrigin: string) => {
+  const handleConfirmScope = useCallback((expectedOrigin: string, ticketRef?: string) => {
     const tabId = activeTabIdRef.current;
     if (tabId === null) return;
     const store = useAuditStore.getState();
@@ -237,7 +250,7 @@ const App: React.FC = () => {
     store.setTabError(tabId, 'scopeError', null);
 
     chrome.runtime.sendMessage(
-      { type: 'CONFIRM_SCOPE', tabId, expectedOrigin },
+      { type: 'CONFIRM_SCOPE', tabId, expectedOrigin, ticketRef },
       (res: ActionResponse<ScopeAuthorization> | undefined) => {
         const s = useAuditStore.getState();
         s.setTabLoading(tabId, 'loadingScope', false);
@@ -419,6 +432,23 @@ const App: React.FC = () => {
   const rootDomainLabel = parsedTarget?.rootDomain || hostnameLabel;
   const currentSlice = activeTabId !== null ? (slice ?? createEmptyTabSlice(activeTabId)) : null;
 
+  const handleExport = (format: ExportFormat) => {
+    if (!audit) return;
+    setExportError(null);
+    try {
+      const content =
+        format === 'json' ? ReportExporter.toJson(audit) : ReportExporter.toMarkdown(audit);
+      const filename = buildSafeExportFilename(hostnameLabel, format);
+      triggerReportDownload(content, filename, format);
+      setExportStatus(`Exportado (${format.toUpperCase()})!`);
+      window.setTimeout(() => {
+        setExportStatus(null);
+      }, 2000);
+    } catch {
+      setExportError(`Falha ao exportar relatório ${format.toUpperCase()}.`);
+    }
+  };
+
   const navButtonStyle = (isActive: boolean): React.CSSProperties => ({
     flex: 1,
     minWidth: 0,
@@ -446,7 +476,10 @@ const App: React.FC = () => {
           <Shield style={{ width: '1.25rem', height: '1.25rem', color: '#22d3ee' }} />
           <span style={{ fontWeight: 800, letterSpacing: '0.08em', fontSize: '1rem' }}>PANOPTES</span>
         </div>
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
+        <div style={{ display: 'flex', gap: '0.375rem' }}>
+          <button onClick={() => setShowAuditLog(true)} style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '0.25rem' }} title="Audit Log Local">
+            <History style={{ width: '0.875rem', height: '0.875rem' }} />
+          </button>
           <button onClick={() => setShowSettings(true)} style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '0.25rem' }} title="Configurações (BYOK)">
             <Settings style={{ width: '0.875rem', height: '0.875rem' }} />
           </button>
@@ -483,14 +516,68 @@ const App: React.FC = () => {
         </div>
       )}
 
+      {/* Modal de Audit Log Local */}
+      {showAuditLog && (
+        <AuditLogModal
+          currentOrigin={audit?.origin}
+          onClose={() => setShowAuditLog(false)}
+        />
+      )}
+
       {/* Card de Identificação de Domínio e IP */}
       {audit && (
         <div style={{ backgroundColor: '#1e293b', padding: '0.625rem', borderRadius: '0.375rem', marginBottom: '0.75rem', border: '1px solid #334155', fontSize: '0.6875rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', color: '#38bdf8' }}>
-            <Globe style={{ width: '0.75rem', height: '0.75rem', flexShrink: 0 }} />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 700 }}>
-              {hostnameLabel}
-            </span>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.375rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', color: '#38bdf8', minWidth: 0 }}>
+              <Globe style={{ width: '0.75rem', height: '0.75rem', flexShrink: 0 }} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 700 }}>
+                {hostnameLabel}
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: '0.25rem', flexShrink: 0 }}>
+              <button
+                type="button"
+                onClick={() => handleExport('json')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.1875rem',
+                  padding: '0.1875rem 0.375rem',
+                  backgroundColor: '#0f172a',
+                  color: '#cbd5e1',
+                  border: '1px solid #334155',
+                  borderRadius: '0.25rem',
+                  fontSize: '0.5625rem',
+                  fontWeight: 700,
+                  cursor: 'pointer'
+                }}
+                title="Exportar relatório em JSON"
+              >
+                <Download style={{ width: '0.625rem', height: '0.625rem' }} />
+                JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExport('md')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.1875rem',
+                  padding: '0.1875rem 0.375rem',
+                  backgroundColor: '#0f172a',
+                  color: '#cbd5e1',
+                  border: '1px solid #334155',
+                  borderRadius: '0.25rem',
+                  fontSize: '0.5625rem',
+                  fontWeight: 700,
+                  cursor: 'pointer'
+                }}
+                title="Exportar relatório em Markdown"
+              >
+                <Download style={{ width: '0.625rem', height: '0.625rem' }} />
+                MD
+              </button>
+            </div>
           </div>
           {audit.ip ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', color: '#cbd5e1', marginTop: '0.25rem' }}>
@@ -500,6 +587,16 @@ const App: React.FC = () => {
           ) : (
             <div style={{ color: '#64748b', fontSize: '0.625rem', marginTop: '0.25rem' }}>
               IP pendente (pressione F5 para capturar)
+            </div>
+          )}
+          {exportStatus && (
+            <div style={{ color: '#10b981', fontSize: '0.5625rem', marginTop: '0.25rem', fontWeight: 700 }}>
+              {exportStatus}
+            </div>
+          )}
+          {exportError && (
+            <div style={{ color: '#fca5a5', fontSize: '0.5625rem', marginTop: '0.25rem' }}>
+              {exportError}
             </div>
           )}
         </div>
@@ -580,6 +677,7 @@ const App: React.FC = () => {
               </div>
             ))}
           </div>
+          <CookieSecuritySection report={audit.cookieSecurity} />
         </div>
       ) : activeSection === 'osint' ? (
         /* Painel OSINT */
