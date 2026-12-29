@@ -1,440 +1,212 @@
-import { CVEScanner, Vulnerability } from './cve-scanner';
+import { CVEScanner } from './cve-scanner';
+import {
+  TECH_CATALOG,
+  type AnalyzeOptions,
+  type PageProbePayload,
+  type TechCategory,
+  type TechEvidence,
+  type TechEvidenceSource,
+  type TechMatch,
+  type TechRule
+} from './fingerprints';
 
-export type TechCategory =
-  | 'Framework JavaScript'
-  | 'UI & Estilos'
-  | 'CMS & Plataformas'
-  | 'Build & Ferramental'
-  | 'Web Servers & CDN'
-  | 'Analytics & Tags'
-  | 'Backend & Linguagens'
-  | 'Bibliotecas & Utilitários'
-  | 'Protocolos & Otimizações'
-  | 'Marketing & Suporte';
+export type {
+  AnalyzeOptions,
+  PageProbePayload,
+  TechCategory,
+  TechEvidence,
+  TechEvidenceSource,
+  TechMatch,
+  TechRule
+};
 
-export interface TechMatch {
-  name: string;
-  category: TechCategory;
-  version?: string;
-  confidence: number;
-  vulnerabilities: Vulnerability[];
-}
+const SOURCE_WEIGHTS: Record<TechEvidenceSource, number> = {
+  runtime: 90,
+  header: 85,
+  meta: 85,
+  script: 75,
+  dom: 65,
+  link: 60,
+  inline: 55,
+  cookie: 55,
+  url: 50,
+  implied: 60
+};
 
-export interface PageProbePayload {
-  metaTags: Record<string, string>;
-  scriptSrcs: string[];
-  linkHrefs: string[];
-  domFlags: Record<string, boolean>;
-  runtimeVars: Record<string, string | boolean | undefined>;
-  inlinePatterns: string[];
-}
+function evaluateRule(
+  rule: TechRule,
+  probe: PageProbePayload,
+  headers: Record<string, string>,
+  pageUrl: string
+): TechEvidence[] {
+  const evidences: TechEvidence[] = [];
 
-interface TechRule {
-  name: string;
-  category: TechCategory;
-  domFlags?: string[];
-  scripts?: RegExp[];
-  links?: RegExp[];
-  headers?: Record<string, RegExp>;
-  runtimeKeys?: string[];
-  url?: RegExp;
-  meta?: Record<string, RegExp>;
-  implies?: string[];
-  versionExtractor?: (probe: PageProbePayload, headers: Record<string, string>) => string | undefined;
-}
-
-const TECH_CATALOG: TechRule[] = [
-  // --- PROTOCOLOS & DESEMPENHO ---
-  {
-    name: 'HTTP/3',
-    category: 'Protocolos & Otimizações',
-    headers: { 'alt-svc': /h3(?:-\d+)?/i }
-  },
-  {
-    name: 'PWA (Progressive Web App)',
-    category: 'Protocolos & Otimizações',
-    domFlags: ['pwa']
-  },
-  {
-    name: 'Open Graph',
-    category: 'Protocolos & Otimizações',
-    domFlags: ['openGraph']
-  },
-  {
-    name: 'Priority Hints',
-    category: 'Protocolos & Otimizações',
-    domFlags: ['priorityHints']
-  },
-
-  // --- BIBLIOTECAS UTILITÁRIAS & COMPONENTES JAVASCRIPT ---
-  {
-    name: 'Lodash',
-    category: 'Bibliotecas & Utilitários',
-    runtimeKeys: ['lodash'],
-    scripts: [/lodash(?:[\.-](\d+\.\d+\.\d+))?/i],
-    versionExtractor: (p) => (typeof p.runtimeVars.lodashVersion === 'string' ? p.runtimeVars.lodashVersion : undefined)
-  },
-  {
-    name: 'KaTeX',
-    category: 'Bibliotecas & Utilitários',
-    runtimeKeys: ['katex'],
-    scripts: [/katex(?:[\.-](\d+\.\d+\.\d+))?/i],
-    versionExtractor: (p) => (typeof p.runtimeVars.katexVersion === 'string' ? p.runtimeVars.katexVersion : undefined)
-  },
-  {
-    name: 'Quill',
-    category: 'Bibliotecas & Utilitários',
-    runtimeKeys: ['quill'],
-    domFlags: ['quill'],
-    versionExtractor: (p) => (typeof p.runtimeVars.quillVersion === 'string' ? p.runtimeVars.quillVersion : undefined)
-  },
-  {
-    name: 'Marked',
-    category: 'Bibliotecas & Utilitários',
-    runtimeKeys: ['marked'],
-    scripts: [/marked(?:\.min)?\.js/i]
-  },
-  {
-    name: 'lit-html',
-    category: 'Bibliotecas & Utilitários',
-    runtimeKeys: ['litHtml'],
-    scripts: [/lit-html/i],
-    versionExtractor: (p) => (typeof p.runtimeVars.litHtmlVersion === 'string' ? p.runtimeVars.litHtmlVersion : undefined)
-  },
-  {
-    name: 'XRegExp',
-    category: 'Bibliotecas & Utilitários',
-    runtimeKeys: ['xregexp'],
-    scripts: [/xregexp/i],
-    versionExtractor: (p) => (typeof p.runtimeVars.xregexpVersion === 'string' ? p.runtimeVars.xregexpVersion : undefined)
-  },
-  {
-    name: 'Closure Library',
-    category: 'Bibliotecas & Utilitários',
-    runtimeKeys: ['closureLibrary']
-  },
-
-  // --- MARKETING, FONTES & SUPORTE ---
-  {
-    name: 'Google Font API',
-    category: 'UI & Estilos',
-    links: [/fonts\.googleapis\.com/i, /fonts\.gstatic\.com/i]
-  },
-  {
-    name: 'WhatsApp Business Chat',
-    category: 'Marketing & Suporte',
-    domFlags: ['whatsappChat']
-  },
-  {
-    name: 'Leadster',
-    category: 'Marketing & Suporte',
-    domFlags: ['leadster'],
-    scripts: [/leadster/i]
-  },
-
-  // --- FRAMEWORKS JAVASCRIPT & TIPAGEM ---
-  {
-    name: 'Angular',
-    category: 'Framework JavaScript',
-    runtimeKeys: ['angular'],
-    domFlags: ['ngVersion'],
-    implies: ['TypeScript'],
-    versionExtractor: (p) => (typeof p.runtimeVars.angularVersion === 'string' ? p.runtimeVars.angularVersion : undefined)
-  },
-  {
-    name: 'TypeScript',
-    category: 'Backend & Linguagens'
-  },
-  {
-    name: 'React',
-    category: 'Framework JavaScript',
-    runtimeKeys: ['react'],
-    domFlags: ['reactRoot'],
-    scripts: [/react(-dom)?[\.-]/i],
-    versionExtractor: (p) => (typeof p.runtimeVars.reactVersion === 'string' ? p.runtimeVars.reactVersion : undefined)
-  },
-  {
-    name: 'Next.js',
-    category: 'Framework JavaScript',
-    runtimeKeys: ['nextjs'],
-    domFlags: ['nextScript'],
-    scripts: [/\/_next\/static\//i],
-    implies: ['React']
-  },
-  {
-    name: 'Vue.js',
-    category: 'Framework JavaScript',
-    runtimeKeys: ['vue'],
-    domFlags: ['vueAttr'],
-    scripts: [/vue(\.runtime)?[\.-]/i],
-    versionExtractor: (p) => (typeof p.runtimeVars.vueVersion === 'string' ? p.runtimeVars.vueVersion : undefined)
-  },
-  {
-    name: 'Nuxt.js',
-    category: 'Framework JavaScript',
-    runtimeKeys: ['nuxt'],
-    scripts: [/\/_nuxt\//i],
-    implies: ['Vue.js']
-  },
-  {
-    name: 'Astro',
-    category: 'Framework JavaScript',
-    domFlags: ['astro'],
-    scripts: [/_astro\//i]
-  },
-  {
-    name: 'jQuery',
-    category: 'Framework JavaScript',
-    runtimeKeys: ['jquery'],
-    scripts: [/jquery[-.]/i],
-    versionExtractor: (p) => {
-      if (typeof p.runtimeVars.jqueryVersion === 'string') return p.runtimeVars.jqueryVersion;
-      const src = p.scriptSrcs.find((s) => /jquery[-.]/i.test(s));
-      const m = src?.match(/jquery[-.](\d+\.\d+\.\d+)/i);
-      return m ? m[1] : undefined;
+  if (rule.domFlags) {
+    for (const flag of rule.domFlags) {
+      if (probe.domFlags[flag]) {
+        evidences.push({ source: 'dom', detail: `domFlags.${flag}`, weight: SOURCE_WEIGHTS.dom });
+      }
     }
-  },
-
-  // --- CMS & PLATAFORMAS ---
-  {
-    name: 'WordPress',
-    category: 'CMS & Plataformas',
-    scripts: [/\/wp-content\//i, /\/wp-includes\//i],
-    meta: { generator: /wordpress\s*([\d.]+)?/i },
-    versionExtractor: (p) => {
-      const gen = p.metaTags['generator'] || '';
-      const m = gen.match(/WordPress\s*([\d.]+)/i);
-      return m ? m[1] : undefined;
-    }
-  },
-  {
-    name: 'Webflow',
-    category: 'CMS & Plataformas',
-    domFlags: ['webflow'],
-    scripts: [/webflow\.com/i]
-  },
-  {
-    name: 'Framer',
-    category: 'CMS & Plataformas',
-    domFlags: ['framer'],
-    scripts: [/framer\.com/i, /framerstatic\.com/i]
-  },
-  {
-    name: 'Elementor',
-    category: 'CMS & Plataformas',
-    domFlags: ['elementor'],
-    scripts: [/elementor/i]
-  },
-
-  // --- BUILD & FERRAMENTAL ---
-  {
-    name: 'Vite',
-    category: 'Build & Ferramental',
-    runtimeKeys: ['vite'],
-    scripts: [/@vite\/client/i, /\/assets\/index-[a-zA-Z0-9_-]+\.js/i]
-  },
-  {
-    name: 'Webpack',
-    category: 'Build & Ferramental',
-    scripts: [/webpack/i]
-  },
-
-  // --- UI, CSS & ESTILOS ---
-  {
-    name: 'Tailwind CSS',
-    category: 'UI & Estilos',
-    domFlags: ['tailwind'],
-    links: [/tailwind/i]
-  },
-  {
-    name: 'Bootstrap',
-    category: 'UI & Estilos',
-    runtimeKeys: ['bootstrap'],
-    links: [/bootstrap/i],
-    scripts: [/bootstrap(\.bundle)?(\.min)?\.js/i],
-    versionExtractor: (p) => {
-      const src = p.scriptSrcs.find((s) => /bootstrap(\.bundle)?(\.min)?\.js/i.test(s));
-      const m = src?.match(/bootstrap(?:[-.](\d+\.\d+\.\d+))?/i);
-      return m ? m[1] : undefined;
-    }
-  },
-  {
-    name: 'Lucide Icons',
-    category: 'UI & Estilos',
-    domFlags: ['lucide']
-  },
-
-  // --- WEB SERVERS, CLOUD & CDN ---
-  {
-    name: 'Cloudflare',
-    category: 'Web Servers & CDN',
-    headers: { 'cf-ray': /.+/, server: /cloudflare/i }
-  },
-  {
-    name: 'Hostinger CDN',
-    category: 'Web Servers & CDN',
-    headers: { server: /hostinger/i, 'x-hsh-cache': /.+/ }
-  },
-  {
-    name: 'Hostinger',
-    category: 'Web Servers & CDN',
-    headers: { server: /hostinger/i },
-    implies: ['Hostinger CDN']
-  },
-  {
-    name: 'Nginx',
-    category: 'Web Servers & CDN',
-    headers: { server: /nginx/i }
-  },
-  {
-    name: 'Apache HTTP Server',
-    category: 'Web Servers & CDN',
-    headers: { server: /apache/i }
-  },
-  {
-    name: 'Vercel',
-    category: 'Web Servers & CDN',
-    headers: { 'x-vercel-id': /.+/ },
-    scripts: [/\.vercel\.app/i]
-  },
-
-  // --- ANALYTICS & TAGS ---
-  {
-    name: 'Google Analytics',
-    category: 'Analytics & Tags',
-    runtimeKeys: ['ga'],
-    scripts: [/google-analytics\.com/i]
-  },
-  {
-    name: 'Google Tag Manager',
-    category: 'Analytics & Tags',
-    runtimeKeys: ['gtm'],
-    scripts: [/googletagmanager\.com/i]
-  },
-  {
-    name: 'Meta Pixel',
-    category: 'Analytics & Tags',
-    runtimeKeys: ['fbPixel'],
-    scripts: [/connect\.facebook\.net/i]
-  },
-  {
-    name: 'Hotmart Checkout',
-    category: 'Analytics & Tags',
-    scripts: [/hotmart\.com/i, /hotmart\.js/i]
-  },
-
-  // --- BACKEND & LINGUAGENS ---
-  {
-    name: 'PHP',
-    category: 'Backend & Linguagens',
-    url: /\.php(\?|$)/i,
-    headers: { 'x-powered-by': /php/i, 'set-cookie': /phpsessid/i },
-    versionExtractor: (_p, headers) => {
-      const match = (headers['x-powered-by'] || '').match(/php\/([\d.]+)/i);
-      return match ? match[1] : undefined;
-    }
-  },
-  {
-    name: 'ASP.NET',
-    category: 'Backend & Linguagens',
-    url: /\.aspx?(\?|$)/i,
-    headers: { 'x-powered-by': /asp\.net/i, 'set-cookie': /asp\.net_sessionid/i }
-  },
-  {
-    name: 'Python / Django',
-    category: 'Backend & Linguagens',
-    headers: { 'set-cookie': /(csrftoken|sessionid)/i }
   }
-];
+
+  if (rule.runtimeKeys) {
+    for (const key of rule.runtimeKeys) {
+      if (probe.runtimeVars[key]) {
+        evidences.push({ source: 'runtime', detail: `window.${key}`, weight: SOURCE_WEIGHTS.runtime });
+      }
+    }
+  }
+
+  if (rule.scripts) {
+    for (const src of probe.scriptSrcs) {
+      if (rule.scripts.some((rgx) => rgx.test(src))) {
+        evidences.push({ source: 'script', detail: src.slice(0, 120), weight: SOURCE_WEIGHTS.script });
+        break;
+      }
+    }
+  }
+
+  if (rule.links) {
+    for (const href of probe.linkHrefs) {
+      if (rule.links.some((rgx) => rgx.test(href))) {
+        evidences.push({ source: 'link', detail: href.slice(0, 120), weight: SOURCE_WEIGHTS.link });
+        break;
+      }
+    }
+  }
+
+  if (rule.url && rule.url.test(pageUrl)) {
+    evidences.push({ source: 'url', detail: pageUrl.slice(0, 120), weight: SOURCE_WEIGHTS.url });
+  }
+
+  if (rule.headers) {
+    for (const [hKey, hRgx] of Object.entries(rule.headers)) {
+      const val = headers[hKey.toLowerCase()];
+      if (val && hRgx.test(val)) {
+        evidences.push({ source: 'header', detail: hKey.toLowerCase(), weight: SOURCE_WEIGHTS.header });
+      }
+    }
+  }
+
+  if (rule.meta) {
+    for (const [mKey, mRgx] of Object.entries(rule.meta)) {
+      const val = probe.metaTags[mKey.toLowerCase()];
+      if (val && mRgx.test(val)) {
+        evidences.push({ source: 'meta', detail: `meta:${mKey.toLowerCase()}`, weight: SOURCE_WEIGHTS.meta });
+      }
+    }
+  }
+
+  if (rule.inlinePatterns && probe.inlinePatterns.length > 0) {
+    for (const rgx of rule.inlinePatterns) {
+      if (probe.inlinePatterns.some((chunk) => rgx.test(chunk))) {
+        evidences.push({ source: 'inline', detail: rgx.source.slice(0, 60), weight: SOURCE_WEIGHTS.inline });
+        break;
+      }
+    }
+  }
+
+  if (rule.cookieNames && probe.cookieNames && probe.cookieNames.length > 0) {
+    for (const name of probe.cookieNames) {
+      if (rule.cookieNames.some((rgx) => rgx.test(name))) {
+        evidences.push({ source: 'cookie', detail: name, weight: SOURCE_WEIGHTS.cookie });
+        break;
+      }
+    }
+  }
+
+  return evidences;
+}
 
 export class TechFingerprintEngine {
   public static analyze(
     probe: PageProbePayload,
     headers: Record<string, string>,
-    pageUrl: string = ''
+    pageUrl: string = '',
+    options: AnalyzeOptions = {}
   ): TechMatch[] {
-    const matches: Map<string, TechMatch> = new Map();
-    const impliedList: string[] = [];
+    const minConfidence = options.minConfidence ?? 50;
+    const matches = new Map<string, TechMatch>();
+    const ruleIndex = new Map<string, TechRule>();
 
-    const addMatch = (name: string, category: TechCategory, version?: string) => {
-      if (!matches.has(name)) {
-        const vulns = CVEScanner.scan(name, version);
-        matches.set(name, { name, category, version, confidence: 100, vulnerabilities: vulns });
-      } else if (version && !matches.get(name)?.version) {
-        const existing = matches.get(name)!;
-        existing.version = version;
-        existing.vulnerabilities = CVEScanner.scan(name, version);
+    for (const rule of TECH_CATALOG) {
+      if (!ruleIndex.has(rule.name)) {
+        ruleIndex.set(rule.name, rule);
+      }
+    }
+
+    const impliesQueue: string[] = [];
+    const queuedNames = new Set<string>();
+
+    const enqueueImplies = (names?: string[]) => {
+      if (!names) return;
+      for (const n of names) {
+        if (!queuedNames.has(n)) {
+          queuedNames.add(n);
+          impliesQueue.push(n);
+        }
+      }
+    };
+
+    const mergeMatch = (
+      name: string,
+      category: TechCategory,
+      evidences: TechEvidence[],
+      version?: string
+    ) => {
+      const addedWeight = evidences.reduce((sum, e) => sum + e.weight, 0);
+      const existing = matches.get(name);
+
+      if (!existing) {
+        const confidence = Math.min(100, addedWeight);
+        const vulnerabilities = CVEScanner.scan(name, version);
+        matches.set(name, {
+          name,
+          category,
+          version,
+          confidence,
+          vulnerabilities,
+          evidence: evidences
+        });
+      } else {
+        existing.confidence = Math.min(100, existing.confidence + addedWeight);
+        if (!existing.evidence) existing.evidence = [];
+        existing.evidence.push(...evidences);
+        if (version && !existing.version) {
+          existing.version = version;
+          existing.vulnerabilities = CVEScanner.scan(name, version);
+        }
       }
     };
 
     for (const rule of TECH_CATALOG) {
-      let isMatch = false;
+      const evidences = evaluateRule(rule, probe, headers, pageUrl);
+      if (evidences.length === 0) continue;
 
-      // 1. DOM Flags
-      if (rule.domFlags && rule.domFlags.some((f) => probe.domFlags[f])) {
-        isMatch = true;
-      }
-
-      // 2. Runtime Globals
-      if (!isMatch && rule.runtimeKeys && rule.runtimeKeys.some((k) => !!probe.runtimeVars[k])) {
-        isMatch = true;
-      }
-
-      // 3. Scripts
-      if (!isMatch && rule.scripts && probe.scriptSrcs.some((src) => rule.scripts!.some((rgx) => rgx.test(src)))) {
-        isMatch = true;
-      }
-
-      // 4. Links
-      if (!isMatch && rule.links && probe.linkHrefs.some((href) => rule.links!.some((rgx) => rgx.test(href)))) {
-        isMatch = true;
-      }
-
-      // 5. URL
-      if (!isMatch && rule.url && rule.url.test(pageUrl)) {
-        isMatch = true;
-      }
-
-      // 6. Headers
-      if (!isMatch && rule.headers) {
-        for (const [hKey, hRgx] of Object.entries(rule.headers)) {
-          const val = headers[hKey.toLowerCase()];
-          if (val && hRgx.test(val)) {
-            isMatch = true;
-            break;
-          }
-        }
-      }
-
-      // 7. Metas
-      if (!isMatch && rule.meta) {
-        for (const [mKey, mRgx] of Object.entries(rule.meta)) {
-          const val = probe.metaTags[mKey.toLowerCase()];
-          if (val && mRgx.test(val)) {
-            isMatch = true;
-            break;
-          }
-        }
-      }
-
-      if (isMatch) {
-        const version = rule.versionExtractor ? rule.versionExtractor(probe, headers) : undefined;
-        addMatch(rule.name, rule.category, version);
-
-        if (rule.implies) {
-          impliedList.push(...rule.implies);
-        }
-      }
+      const version = rule.versionExtractor ? rule.versionExtractor(probe, headers) : undefined;
+      mergeMatch(rule.name, rule.category, evidences, version);
+      enqueueImplies(rule.implies);
     }
 
-    // Processa dependências inferidas (ex: Angular -> TypeScript)
-    for (const impliedName of impliedList) {
-      const rule = TECH_CATALOG.find((r) => r.name === impliedName);
-      if (rule) {
-        addMatch(rule.name, rule.category);
+    // Resolução transitiva de implies via BFS com proteção contra ciclos
+    const visitedImplies = new Set<string>();
+    while (impliesQueue.length > 0) {
+      const impliedName = impliesQueue.shift()!;
+      if (visitedImplies.has(impliedName)) continue;
+      visitedImplies.add(impliedName);
+
+      const rule = ruleIndex.get(impliedName);
+      if (!rule) continue;
+
+      if (!matches.has(rule.name)) {
+        mergeMatch(rule.name, rule.category, [
+          { source: 'implied', detail: `implied:${rule.name}`, weight: SOURCE_WEIGHTS.implied }
+        ]);
       }
+
+      enqueueImplies(rule.implies);
     }
 
-    return Array.from(matches.values());
+    return Array.from(matches.values()).filter((m) => m.confidence >= minConfidence);
   }
 }

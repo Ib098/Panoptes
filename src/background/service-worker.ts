@@ -1,22 +1,26 @@
-import { HeadersAnalyzer, SecurityReport } from '../core/engines/headers-analyzer';
-import { TechFingerprintEngine, TechMatch, PageProbePayload } from '../core/engines/tech-fingerprint';
+import { HeadersAnalyzer } from '../core/engines/headers-analyzer';
+import { collectSurfaceSnapshot, SurfaceExtractor } from '../core/engines/surface-extractor';
+import { TechFingerprintEngine, type PageProbePayload } from '../core/engines/tech-fingerprint';
 import { ConfigManager } from '../core/services/config-manager';
-import { ShodanClient, ShodanHostData } from '../core/services/shodan-client';
+import { PublicFilesChecker } from '../core/services/public-files-checker';
+import { ScopeManager } from '../core/services/scope-manager';
+import { ShodanClient } from '../core/services/shodan-client';
 import { SubdomainScanner } from '../core/services/subdomain-scanner';
+import type {
+  ActionResponse,
+  JsEndpointsReport,
+  PublicFilesReport,
+  RuntimeMessage,
+  ScopeAuthorization,
+  SurfaceReport,
+  TabAuditState
+} from '../core/types/audit';
+import { TargetValidator } from '../core/utils/target-validator';
 
-export interface TabAuditState {
-  url: string;
-  ip?: string;
-  statusCode: number;
-  report: SecurityReport;
-  technologies: TechMatch[];
-  rawHeaders: Record<string, string>;
-  osint?: ShodanHostData;
-  subdomains?: string[];
-  timestamp: number;
-}
+export type { TabAuditState };
 
 const auditCache = new Map<number, TabAuditState>();
+const pendingScopeClears = new Map<number, Promise<void>>();
 
 chrome.runtime.onInstalled.addListener(() => {
   console.log('Panoptes Inspector inicializado com sucesso.');
@@ -26,7 +30,58 @@ chrome.sidePanel
   .setPanelBehavior({ openPanelOnActionClick: true })
   .catch((error: unknown) => console.error(error));
 
-// 1. Interceptação Passiva de Cabeçalhos
+function scheduleScopeClear(tabId: number): Promise<void> {
+  const previous = pendingScopeClears.get(tabId) ?? Promise.resolve();
+  const next = previous
+    .catch(() => undefined)
+    .then(() => ScopeManager.clearTab(tabId))
+    .catch(() => undefined)
+    .finally(() => {
+      if (pendingScopeClears.get(tabId) === next) {
+        pendingScopeClears.delete(tabId);
+      }
+    });
+  pendingScopeClears.set(tabId, next);
+  return next;
+}
+
+async function waitPendingScopeClear(tabId: number): Promise<void> {
+  const pending = pendingScopeClears.get(tabId);
+  if (pending) {
+    await pending;
+  }
+}
+
+async function clearTabState(tabId: number): Promise<void> {
+  auditCache.delete(tabId);
+  await scheduleScopeClear(tabId);
+}
+
+function extractCookieName(setCookieValue: string): string | null {
+  const eqIndex = setCookieValue.indexOf('=');
+  if (eqIndex <= 0) return null;
+  const name = setCookieValue.slice(0, eqIndex).trim();
+  return name || null;
+}
+
+function getOrResetRecon(audit: TabAuditState, origin: string) {
+  if (!audit.recon || audit.recon.origin !== origin) {
+    audit.recon = {
+      origin,
+      scope: null,
+      lastUpdated: Date.now()
+    };
+  }
+  return audit.recon;
+}
+
+function ensureOriginStillCurrent(tabId: number, expectedOrigin: string): boolean {
+  const current = auditCache.get(tabId);
+  if (!current) return false;
+  return current.origin === expectedOrigin;
+}
+
+// 1. Interceptação Passiva de Cabeçalhos (com sanitização de Set-Cookie e reset por mudança de origin)
 chrome.webRequest.onHeadersReceived.addListener(
   (details) => {
     if (details.type !== 'main_frame' || !details.tabId || details.tabId < 0) {
@@ -34,28 +89,61 @@ chrome.webRequest.onHeadersReceived.addListener(
     }
 
     const rawHeaders: Record<string, string> = {};
+    const cookieNamesSet = new Set<string>();
+
     if (details.responseHeaders) {
       for (const h of details.responseHeaders) {
-        if (h.name && h.value) {
-          rawHeaders[h.name.toLowerCase()] = h.value;
+        if (!h.name || !h.value) continue;
+        const lowerName = h.name.toLowerCase();
+        if (lowerName === 'set-cookie') {
+          const cookieName = extractCookieName(h.value);
+          if (cookieName) cookieNamesSet.add(cookieName);
+          continue; // Nunca persiste valores sensíveis de cookies em rawHeaders
         }
+        rawHeaders[lowerName] = h.value;
       }
     }
 
+    const target = TargetValidator.parseTarget(details.url);
+    const newOrigin = target?.origin || '';
     const report = HeadersAnalyzer.analyze(rawHeaders);
     const existing = auditCache.get(details.tabId);
+    const sameOrigin = Boolean(existing && newOrigin && existing.origin === newOrigin);
+    const cookieNames = Array.from(cookieNamesSet);
 
-    auditCache.set(details.tabId, {
-      url: details.url,
-      ip: existing?.ip,
-      statusCode: details.statusCode,
-      report,
-      technologies: existing ? existing.technologies : [],
-      rawHeaders,
-      osint: existing?.osint,
-      subdomains: existing?.subdomains,
-      timestamp: Date.now()
-    });
+    if (!sameOrigin) {
+      // QA-05: fila determinística aguardada por qualquer leitura/escrita de escopo na aba
+      void scheduleScopeClear(details.tabId);
+      auditCache.set(details.tabId, {
+        tabId: details.tabId,
+        navigationId: (existing?.navigationId ?? 0) + 1,
+        url: details.url,
+        origin: newOrigin,
+        statusCode: details.statusCode,
+        report,
+        technologies: [],
+        rawHeaders,
+        cookieNames,
+        timestamp: Date.now()
+      });
+    } else if (existing) {
+      auditCache.set(details.tabId, {
+        tabId: details.tabId,
+        navigationId: existing.navigationId + 1,
+        url: details.url,
+        origin: newOrigin,
+        ip: existing.ip,
+        statusCode: details.statusCode,
+        report,
+        technologies: existing.technologies,
+        rawHeaders,
+        cookieNames,
+        osint: existing.osint,
+        subdomains: existing.subdomains,
+        recon: existing.recon,
+        timestamp: Date.now()
+      });
+    }
 
     return undefined;
   },
@@ -71,14 +159,15 @@ chrome.webRequest.onResponseStarted.addListener(
     }
 
     const existing = auditCache.get(details.tabId);
-    if (existing && details.ip) {
+    const target = TargetValidator.parseTarget(details.url);
+    if (existing && details.ip && (!target || existing.origin === target.origin)) {
       existing.ip = details.ip;
     }
   },
   { urls: ['<all_urls>'] }
 );
 
-// 3. Sonda Expandida de DOM e Runtime
+// 3. Sonda Expandida de DOM e Runtime (MAIN world apenas para leitura de window.*)
 function runtimeProbeWorker(): PageProbePayload {
   const metaTags: Record<string, string> = {};
   document.querySelectorAll('meta').forEach((m) => {
@@ -107,7 +196,6 @@ function runtimeProbeWorker(): PageProbePayload {
   };
 
   const runtimeVars: Record<string, string | boolean | undefined> = {
-    // Frameworks
     react: !!win.React || !!win.__REACT_DEVTOOLS_GLOBAL_HOOK__,
     reactVersion: getObjVersion(win.React, 'version'),
     vue: !!win.Vue || !!win.__VUE__,
@@ -120,8 +208,7 @@ function runtimeProbeWorker(): PageProbePayload {
     jqueryVersion: (win.jQuery as { fn?: { jquery?: string } })?.fn?.jquery || (win.$ as { fn?: { jquery?: string } })?.fn?.jquery,
     vite: !!win.__vite_plugin_react_preamble_installed__,
     bootstrap: !!win.bootstrap,
-    
-    // Utilitários & Bibliotecas
+
     lodash: !!win._ && typeof (win._ as { VERSION?: string }).VERSION === 'string',
     lodashVersion: (win._ as { VERSION?: string })?.VERSION,
     katex: !!win.katex,
@@ -135,7 +222,6 @@ function runtimeProbeWorker(): PageProbePayload {
     xregexpVersion: getObjVersion(win.XRegExp, 'version'),
     closureLibrary: !!win.goog && typeof (win.goog as { isDef?: unknown }).isDef === 'function',
 
-    // Analytics & Tags
     gtm: !!win.google_tag_manager,
     ga: !!win.ga || !!win.gtag,
     fbPixel: !!win.fbq
@@ -150,13 +236,13 @@ function runtimeProbeWorker(): PageProbePayload {
     webflow: document.documentElement.hasAttribute('data-wf-page') || document.documentElement.hasAttribute('data-wf-site'),
     framer: !!document.querySelector('[data-framer-root]') || !!document.querySelector('[data-framer-generated]'),
     elementor: !!document.querySelector('.elementor') || !!document.querySelector('[data-elementor-type]'),
-    tailwind: (
+    tailwind:
       !!document.querySelector('[class*="flex"], [class*="grid"], [class*="bg-"]') &&
-      (document.documentElement.className.includes('tw-') || !!document.querySelector('[class*="text-"]') || !!document.querySelector('[class*="hover:"]'))
-    ),
+      (document.documentElement.className.includes('tw-') ||
+        !!document.querySelector('[class*="text-"]') ||
+        !!document.querySelector('[class*="hover:"]')),
     lucide: !!document.querySelector('[data-lucide]') || !!document.querySelector('svg.lucide'),
-    
-    // Otimizações, Protocolos e Terceiros
+
     pwa: !!document.querySelector('link[rel="manifest"]'),
     openGraph: !!document.querySelector('meta[property^="og:"]'),
     priorityHints: !!document.querySelector('[fetchpriority]'),
@@ -168,88 +254,443 @@ function runtimeProbeWorker(): PageProbePayload {
   return { metaTags, scriptSrcs, linkHrefs, domFlags, runtimeVars, inlinePatterns };
 }
 
-// 4. Execução da Extração
-async function runTechExtraction(tabId: number) {
+// 4. Execução da Extração Passiva de Tecnologias
+async function runTechExtraction(tabId: number): Promise<void> {
   try {
     const tab = await chrome.tabs.get(tabId);
-    if (!tab.url || tab.url.startsWith('chrome://') || tab.url.startsWith('chrome-extension://')) return;
+    const target = tab.url ? TargetValidator.parseTarget(tab.url) : null;
+    if (!target) {
+      // APPSEC-04: limpa cache e revoga escopo em páginas restritas (chrome://, about:blank, file://)
+      await clearTabState(tabId);
+      return;
+    }
 
-    const results = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: runtimeProbeWorker });
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: runtimeProbeWorker
+    });
     const probeData = results[0]?.result as PageProbePayload | undefined;
     if (!probeData) return;
 
+    await waitPendingScopeClear(tabId);
     const currentAudit = auditCache.get(tabId);
-    const headers = currentAudit?.rawHeaders || {};
-    const technologies = TechFingerprintEngine.analyze(probeData, headers, tab.url);
+    const sameOrigin = Boolean(currentAudit && currentAudit.origin === target.origin);
+    const headers = sameOrigin && currentAudit ? currentAudit.rawHeaders : {};
+    const cookieNames = sameOrigin && currentAudit ? currentAudit.cookieNames : undefined;
 
-    if (currentAudit) {
+    const enrichedProbe: PageProbePayload = {
+      ...probeData,
+      cookieNames
+    };
+
+    const technologies = TechFingerprintEngine.analyze(enrichedProbe, headers, target.url);
+    const scope = await ScopeManager.getValidScope(tabId, target.origin);
+
+    if (sameOrigin && currentAudit) {
+      currentAudit.url = target.url;
       currentAudit.technologies = technologies;
+      const recon = getOrResetRecon(currentAudit, target.origin);
+      recon.scope = scope;
     } else {
+      await scheduleScopeClear(tabId);
       auditCache.set(tabId, {
-        url: tab.url,
+        tabId,
+        navigationId: (currentAudit?.navigationId ?? 0) + 1,
+        url: target.url,
+        origin: target.origin,
         statusCode: 200,
         report: HeadersAnalyzer.analyze(headers),
         technologies,
         rawHeaders: headers,
+        cookieNames,
+        recon: {
+          origin: target.origin,
+          scope: null,
+          lastUpdated: Date.now()
+        },
         timestamp: Date.now()
       });
     }
-  } catch (err) {
-    // Tratamento de páginas restritas pelo navegador
+  } catch {
+    // Tratamento silencioso de páginas restritas pelo navegador
   }
 }
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === 'complete') runTechExtraction(tabId);
+async function handleGetTabAudit(tabId: number): Promise<TabAuditState | null> {
+  // APPSEC-04: se a aba atual estiver em página restrita, limpa cache e revoga escopo antes de responder
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const tabTarget = tab.url ? TargetValidator.parseTarget(tab.url) : null;
+    if (!tabTarget) {
+      await clearTabState(tabId);
+      return null;
+    }
+  } catch {
+    await clearTabState(tabId);
+    return null;
+  }
+
+  await waitPendingScopeClear(tabId);
+  const cached = auditCache.get(tabId);
+  if (!cached) return null;
+  if (cached.origin) {
+    const scope = await ScopeManager.getValidScope(tabId, cached.origin);
+    const recon = getOrResetRecon(cached, cached.origin);
+    recon.scope = scope;
+  }
+  return cached;
+}
+
+async function handleSurfaceExtract(
+  tabId: number,
+  expectedOrigin: string
+): Promise<ActionResponse<SurfaceReport>> {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const target = tab.url ? TargetValidator.parseTarget(tab.url) : null;
+    if (!target) {
+      await clearTabState(tabId);
+      return { ok: false, error: 'Página restrita ou não auditável.' };
+    }
+    if (target.origin !== expectedOrigin) {
+      return { ok: false, stale: true, error: 'A aba mudou de origem antes da extração.' };
+    }
+
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'ISOLATED',
+      func: collectSurfaceSnapshot
+    });
+    const snapshot = results[0]?.result;
+    if (!snapshot) {
+      return { ok: false, error: 'Não foi possível coletar o DOM desta página.' };
+    }
+
+    const refreshedTab = await chrome.tabs.get(tabId);
+    const refreshedTarget = refreshedTab.url ? TargetValidator.parseTarget(refreshedTab.url) : null;
+    if (!refreshedTarget || refreshedTarget.origin !== expectedOrigin) {
+      return { ok: false, stale: true, error: 'A aba mudou de origem durante a extração.' };
+    }
+
+    const report = SurfaceExtractor.analyze(snapshot, target);
+    const current = auditCache.get(tabId);
+    if (current && current.origin === expectedOrigin) {
+      const recon = getOrResetRecon(current, expectedOrigin);
+      recon.surface = report;
+      recon.lastUpdated = Date.now();
+    }
+
+    return { ok: true, data: report };
+  } catch {
+    return { ok: false, error: 'Falha ao inspecionar o DOM da aba ativa.' };
+  }
+}
+
+async function handleJsEndpointsExtract(
+  tabId: number,
+  expectedOrigin: string
+): Promise<ActionResponse<JsEndpointsReport>> {
+  await waitPendingScopeClear(tabId);
+
+  const parsedExpected = TargetValidator.parsePublicTarget(expectedOrigin);
+  if (!parsedExpected) {
+    return {
+      ok: false,
+      error: 'Alvos locais ou privados são bloqueados por padrão (proteção anti-SSRF).'
+    };
+  }
+
+  const scope = await ScopeManager.getValidScope(tabId, parsedExpected.origin);
+  if (!scope) {
+    return {
+      ok: false,
+      requiresScope: true,
+      error: 'Confirme o escopo autorizado para esta origem antes de mapear endpoints JS.'
+    };
+  }
+
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const target = tab.url ? TargetValidator.parsePublicTarget(tab.url) : null;
+    if (!target) {
+      await clearTabState(tabId);
+      return { ok: false, error: 'Página restrita ou alvo privado/local bloqueado (anti-SSRF).' };
+    }
+    if (target.origin !== parsedExpected.origin) {
+      return { ok: false, stale: true, error: 'A aba mudou de origem antes da leitura de scripts.' };
+    }
+
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'ISOLATED',
+      func: () => Array.from(document.querySelectorAll('script[src]')).map((s) => (s as HTMLScriptElement).src)
+    });
+    const scriptSrcs = (results[0]?.result as string[] | undefined) || [];
+    const report = await SurfaceExtractor.scanSameOriginScripts(scriptSrcs, target);
+
+    if (!ensureOriginStillCurrent(tabId, parsedExpected.origin)) {
+      return { ok: false, stale: true, error: 'A aba mudou de origem durante o mapeamento JS.' };
+    }
+
+    const current = auditCache.get(tabId);
+    if (current && current.origin === parsedExpected.origin) {
+      const recon = getOrResetRecon(current, parsedExpected.origin);
+      recon.jsEndpoints = report;
+      recon.lastUpdated = Date.now();
+    }
+
+    return { ok: true, data: report };
+  } catch {
+    return { ok: false, error: 'Falha ao mapear endpoints em scripts da mesma origem.' };
+  }
+}
+
+async function handleCheckPublicFiles(
+  tabId: number,
+  expectedOrigin: string
+): Promise<ActionResponse<PublicFilesReport>> {
+  await waitPendingScopeClear(tabId);
+
+  const parsed = TargetValidator.parseTarget(expectedOrigin);
+  if (!parsed) {
+    return { ok: false, error: 'Origem inválida para verificação de arquivos públicos.' };
+  }
+  if (parsed.isLocalOrPrivate) {
+    return {
+      ok: false,
+      error: 'Alvos locais ou privados são bloqueados por padrão (proteção anti-SSRF).'
+    };
+  }
+
+  // APPSEC-03: confirma a URL real da aba ANTES de disparar o fetch
+  try {
+    const tabBefore = await chrome.tabs.get(tabId);
+    const currentBefore = tabBefore.url ? TargetValidator.parsePublicTarget(tabBefore.url) : null;
+    if (!currentBefore) {
+      await clearTabState(tabId);
+      return { ok: false, error: 'Página restrita ou alvo privado/local bloqueado (anti-SSRF).' };
+    }
+    if (currentBefore.origin !== parsed.origin) {
+      return { ok: false, stale: true, error: 'A aba mudou de origem antes da checagem.' };
+    }
+  } catch {
+    return { ok: false, error: 'Não foi possível validar a aba ativa.' };
+  }
+
+  const scope = await ScopeManager.getValidScope(tabId, parsed.origin);
+  if (!scope) {
+    return {
+      ok: false,
+      requiresScope: true,
+      error: 'Confirme o escopo autorizado para esta origem antes de checar arquivos públicos.'
+    };
+  }
+
+  try {
+    const report = await PublicFilesChecker.checkOrigin(parsed.origin);
+
+    const tabAfter = await chrome.tabs.get(tabId);
+    const currentAfter = tabAfter.url ? TargetValidator.parseTarget(tabAfter.url) : null;
+    if (!currentAfter || currentAfter.origin !== parsed.origin) {
+      return { ok: false, stale: true, error: 'A aba mudou de origem durante a checagem.' };
+    }
+
+    const current = auditCache.get(tabId);
+    if (current && current.origin === parsed.origin) {
+      const recon = getOrResetRecon(current, parsed.origin);
+      recon.publicFiles = report;
+      recon.lastUpdated = Date.now();
+    }
+
+    return { ok: true, data: report };
+  } catch {
+    return { ok: false, error: 'Falha ao consultar arquivos públicos da origem.' };
+  }
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  // APPSEC-04: ao detectar navegação para página restrita, limpa cache e revoga escopo imediatamente
+  const candidateUrl = changeInfo.url ?? tab?.url;
+  if (candidateUrl && !TargetValidator.parseTarget(candidateUrl)) {
+    void clearTabState(tabId);
+    return;
+  }
+  if (changeInfo.status === 'complete') {
+    void runTechExtraction(tabId);
+  }
 });
 
 // 5. Mensageria com a Interface
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendResponse) => {
+  // APPSEC-03: aceita mensagens apenas da própria extensão (nunca de content scripts ou extensões externas)
+  if (sender.id !== chrome.runtime.id || sender.tab) {
+    return false;
+  }
+
   if (message.type === 'GET_TAB_AUDIT') {
-    const tabId = message.tabId as number;
-    sendResponse(auditCache.get(tabId) || null);
-  } else if (message.type === 'FORCE_EXTRACT') {
-    const tabId = message.tabId as number;
-    runTechExtraction(tabId).then(() => sendResponse(auditCache.get(tabId) || null));
+    void handleGetTabAudit(message.tabId).then((res) => sendResponse(res));
     return true;
-  } else if (message.type === 'FETCH_OSINT') {
+  }
+
+  if (message.type === 'FORCE_EXTRACT') {
+    runTechExtraction(message.tabId)
+      .then(() => handleGetTabAudit(message.tabId))
+      .then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.type === 'FETCH_OSINT') {
     (async () => {
       const apiKey = await ConfigManager.getShodanKey();
-      if (!message.ip) {
+      const cleanIp = (message.ip || '').trim();
+      if (!cleanIp) {
         sendResponse({ error: 'IP de borda não identificado para esta aba.' });
         return;
       }
-      const data = await ShodanClient.scanIp(message.ip, apiKey);
-      if (message.tabId) {
-        const existing = auditCache.get(message.tabId);
-        if (existing && !data.error) {
-          existing.osint = data;
-        }
+      // APPSEC-05: impede vazamento de IPs privados/locais para serviços OSINT externos
+      if (!TargetValidator.isIpAddress(cleanIp) || TargetValidator.isLocalOrPrivateHost(cleanIp)) {
+        sendResponse({ error: 'IP inválido ou privado bloqueado para consulta OSINT externa.' });
+        return;
+      }
+      if (message.expectedOrigin && !ensureOriginStillCurrent(message.tabId, message.expectedOrigin)) {
+        sendResponse({ error: 'A aba mudou de origem.', stale: true });
+        return;
+      }
+      const data = await ShodanClient.scanIp(cleanIp, apiKey);
+      const existing = auditCache.get(message.tabId);
+      if (
+        existing &&
+        !data.error &&
+        (!message.expectedOrigin || existing.origin === message.expectedOrigin)
+      ) {
+        existing.osint = data;
       }
       sendResponse(data);
     })();
     return true;
-  } else if (message.type === 'FETCH_SUBDOMAINS') {
+  }
+
+  if (message.type === 'FETCH_SUBDOMAINS') {
     (async () => {
-      if (!message.hostname) {
+      const rawHost = (message.hostname || '').trim().toLowerCase();
+      if (!rawHost) {
         sendResponse({ subdomains: [], error: 'Hostname não disponível.' });
         return;
       }
-      const rootDomain = SubdomainScanner.extractRootDomain(message.hostname);
+      // APPSEC-05: impede envio de hostnames privados/locais/IPs para crt.sh
+      if (
+        !TargetValidator.isValidHostname(rawHost) ||
+        TargetValidator.isIpAddress(rawHost) ||
+        TargetValidator.isLocalOrPrivateHost(rawHost)
+      ) {
+        sendResponse({ subdomains: [], error: 'Hostname inválido ou privado bloqueado para crt.sh.' });
+        return;
+      }
+      if (message.expectedOrigin && !ensureOriginStillCurrent(message.tabId, message.expectedOrigin)) {
+        sendResponse({ subdomains: [], error: 'A aba mudou de origem.', stale: true });
+        return;
+      }
+      const rootDomain = SubdomainScanner.extractRootDomain(rawHost);
       const subdomains = await SubdomainScanner.scan(rootDomain);
-      if (message.tabId) {
-        const existing = auditCache.get(message.tabId);
-        if (existing) {
-          existing.subdomains = subdomains;
-        }
+      const existing = auditCache.get(message.tabId);
+      if (existing && (!message.expectedOrigin || existing.origin === message.expectedOrigin)) {
+        existing.subdomains = subdomains;
       }
       sendResponse({ subdomains, rootDomain });
     })();
     return true;
   }
-  return true;
+
+  if (message.type === 'CONFIRM_SCOPE') {
+    (async (): Promise<void> => {
+      try {
+        await waitPendingScopeClear(message.tabId);
+
+        const parsedExpected = TargetValidator.parseTarget(message.expectedOrigin);
+        if (!parsedExpected) {
+          const resp: ActionResponse<ScopeAuthorization> = {
+            ok: false,
+            error: 'Origem inválida para confirmação de escopo.'
+          };
+          sendResponse(resp);
+          return;
+        }
+        if (parsedExpected.isLocalOrPrivate) {
+          const resp: ActionResponse<ScopeAuthorization> = {
+            ok: false,
+            error: 'Alvos locais ou privados são bloqueados por padrão (proteção anti-SSRF).'
+          };
+          sendResponse(resp);
+          return;
+        }
+
+        // QA-01 & APPSEC-03: confirma que a URL real da aba corresponde a expectedOrigin
+        const tab = await chrome.tabs.get(message.tabId);
+        const tabTarget = tab.url ? TargetValidator.parsePublicTarget(tab.url) : null;
+        if (!tabTarget || tabTarget.origin !== parsedExpected.origin) {
+          const resp: ActionResponse<ScopeAuthorization> = {
+            ok: false,
+            stale: true,
+            error: 'A URL atual da aba não corresponde à origem informada para confirmação.'
+          };
+          sendResponse(resp);
+          return;
+        }
+
+        const auth = await ScopeManager.confirmScope(message.tabId, tabTarget.origin);
+        const current = auditCache.get(message.tabId);
+        if (current && current.origin === auth.origin) {
+          const recon = getOrResetRecon(current, auth.origin);
+          recon.scope = auth;
+          recon.lastUpdated = Date.now();
+        }
+        const resp: ActionResponse<ScopeAuthorization> = { ok: true, data: auth };
+        sendResponse(resp);
+      } catch (err: unknown) {
+        const resp: ActionResponse<ScopeAuthorization> = {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Origem inválida para confirmação de escopo.'
+        };
+        sendResponse(resp);
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'REVOKE_SCOPE') {
+    (async (): Promise<void> => {
+      await scheduleScopeClear(message.tabId);
+      const current = auditCache.get(message.tabId);
+      if (current && current.origin === message.expectedOrigin) {
+        const recon = getOrResetRecon(current, message.expectedOrigin);
+        recon.scope = null;
+        recon.lastUpdated = Date.now();
+      }
+      const resp: ActionResponse<null> = { ok: true, data: null };
+      sendResponse(resp);
+    })();
+    return true;
+  }
+
+  if (message.type === 'RUN_SURFACE_EXTRACT') {
+    void handleSurfaceExtract(message.tabId, message.expectedOrigin).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.type === 'RUN_JS_ENDPOINTS') {
+    void handleJsEndpointsExtract(message.tabId, message.expectedOrigin).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.type === 'CHECK_PUBLIC_FILES') {
+    void handleCheckPublicFiles(message.tabId, message.expectedOrigin).then((res) => sendResponse(res));
+    return true;
+  }
+
+  return false;
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  auditCache.delete(tabId);
+  void clearTabState(tabId);
 });

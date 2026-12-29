@@ -1,57 +1,60 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import {
-  Shield, ShieldCheck, ShieldAlert, RefreshCw, Globe, Radio, Server,
-  Cpu, Layers, Code, Settings, X, Activity, Key, Network
+  Shield,
+  ShieldCheck,
+  ShieldAlert,
+  RefreshCw,
+  Globe,
+  Radio,
+  Server,
+  Cpu,
+  Layers,
+  Code,
+  Settings,
+  X,
+  Activity,
+  Key,
+  Network,
+  Radar
 } from 'lucide-react';
-import { SecurityReport } from '../../core/engines/headers-analyzer';
-import { TechMatch } from '../../core/engines/tech-fingerprint';
-import { Vulnerability } from '../../core/engines/cve-scanner';
-import { ShodanHostData } from '../../core/services/shodan-client';
+import type { TechMatch } from '../../core/engines/tech-fingerprint';
+import type { ShodanHostData } from '../../core/services/shodan-client';
 import { ConfigManager } from '../../core/services/config-manager';
-
-interface TabAuditState {
-  url: string;
-  ip?: string;
-  statusCode: number;
-  report: SecurityReport;
-  technologies: TechMatch[];
-  rawHeaders: Record<string, string>;
-  osint?: ShodanHostData;
-  subdomains?: string[];
-  timestamp: number;
-}
-
-function getRootDomainFromUrl(rawUrl: string): string {
-  try {
-    const hostname = new URL(rawUrl).hostname.toLowerCase();
-    const parts = hostname.split('.');
-    if (parts.length <= 2) return hostname;
-
-    const twoPartTlds = ['com.br', 'gov.br', 'org.br', 'edu.br', 'net.br', 'co.uk'];
-    const isCompound = twoPartTlds.some((tld) => hostname.endsWith(tld));
-
-    if (isCompound && parts.length >= 3) {
-      return parts.slice(-3).join('.');
-    }
-    return parts.slice(-2).join('.');
-  } catch {
-    return rawUrl;
-  }
-}
+import { TargetValidator } from '../../core/utils/target-validator';
+import type {
+  ActionResponse,
+  JsEndpointsReport,
+  PublicFilesReport,
+  ScopeAuthorization,
+  SurfaceReport,
+  TabAuditState
+} from '../../core/types/audit';
+import { createEmptyTabSlice, useAuditStore } from './store/useAuditStore';
+import { ReconTab } from './components/recon/ReconTab';
 
 const App: React.FC = () => {
-  const [audit, setAudit] = useState<TabAuditState | null>(null);
-  const [activeTabId, setActiveTabId] = useState<number | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [activeTab, setActiveTab] = useState<'tech' | 'security' | 'osint' | 'subs'>('tech');
+  const activeTabId = useAuditStore((s) => s.activeTabId);
+  const activeSection = useAuditStore((s) => s.activeSection);
+  const setActiveSection = useAuditStore((s) => s.setActiveSection);
+  const slice = useAuditStore((s) => (s.activeTabId !== null ? s.byTabId[s.activeTabId] : undefined));
 
-  // Estado OSINT
-  const [loadingOsint, setLoadingOsint] = useState<boolean>(false);
-  const [osintError, setOsintError] = useState<string | null>(null);
+  const audit = slice?.audit ?? null;
+  const loading = slice?.loadingAudit ?? (activeTabId === null);
+  const loadingOsint = slice?.loadingOsint ?? false;
+  const osintError = slice?.osintError ?? null;
+  const loadingSubs = slice?.loadingSubs ?? false;
 
-  // Estado Subdomínios
-  const [loadingSubs, setLoadingSubs] = useState<boolean>(false);
+  const activeTabIdRef = useRef<number | null>(activeTabId);
+  const activeSectionRef = useRef(activeSection);
+
+  useEffect(() => {
+    activeTabIdRef.current = activeTabId;
+  }, [activeTabId]);
+
+  useEffect(() => {
+    activeSectionRef.current = activeSection;
+  }, [activeSection]);
 
   // Estado Configurações
   const [showSettings, setShowSettings] = useState(false);
@@ -63,97 +66,377 @@ const App: React.FC = () => {
     });
   }, []);
 
+  const triggerOsintScan = useCallback((ip: string, tabId: number, expectedOrigin: string) => {
+    const store = useAuditStore.getState();
+    store.setTabLoading(tabId, 'loadingOsint', true);
+    store.setTabError(tabId, 'osintError', null);
+
+    chrome.runtime.sendMessage(
+      { type: 'FETCH_OSINT', ip, tabId, expectedOrigin },
+      (response: (ShodanHostData & { stale?: boolean }) | undefined) => {
+        const s = useAuditStore.getState();
+        if (!response || response.stale) {
+          s.setTabLoading(tabId, 'loadingOsint', false);
+          return;
+        }
+        const currentAudit = s.byTabId[tabId]?.audit;
+        if (!currentAudit || currentAudit.origin !== expectedOrigin) {
+          s.setTabLoading(tabId, 'loadingOsint', false);
+          return;
+        }
+        if (response.error) {
+          s.setTabError(tabId, 'osintError', response.error);
+        } else {
+          s.patchTabOsint(tabId, expectedOrigin, response);
+        }
+        s.setTabLoading(tabId, 'loadingOsint', false);
+      }
+    );
+  }, []);
+
+  const triggerSubdomainScan = useCallback((hostname: string, tabId: number, expectedOrigin: string) => {
+    const store = useAuditStore.getState();
+    store.setTabLoading(tabId, 'loadingSubs', true);
+
+    chrome.runtime.sendMessage(
+      { type: 'FETCH_SUBDOMAINS', hostname, tabId, expectedOrigin },
+      (res: { subdomains?: string[]; rootDomain?: string; stale?: boolean } | undefined) => {
+        const s = useAuditStore.getState();
+        if (!res || res.stale) {
+          s.setTabLoading(tabId, 'loadingSubs', false);
+          return;
+        }
+        if (Array.isArray(res.subdomains)) {
+          s.patchTabSubdomains(tabId, expectedOrigin, res.subdomains);
+        }
+        s.setTabLoading(tabId, 'loadingSubs', false);
+      }
+    );
+  }, []);
+
+  const requestActiveTabAudit = useCallback(
+    (forceExtract = false) => {
+      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+        const currentTab = tabs[0];
+        const tabId = currentTab?.id;
+        const store = useAuditStore.getState();
+
+        if (typeof tabId !== 'number') {
+          store.setActiveTabId(null);
+          return;
+        }
+
+        store.setActiveTabId(tabId);
+        const seq = store.beginRequest(tabId);
+        const msgType = forceExtract ? 'FORCE_EXTRACT' : 'GET_TAB_AUDIT';
+
+        chrome.runtime.sendMessage({ type: msgType, tabId }, (response: TabAuditState | null) => {
+          const s = useAuditStore.getState();
+          s.setTabAudit(tabId, seq, response ?? null);
+
+          if (!response || seq < (s.byTabId[tabId]?.requestSeq ?? 0)) {
+            return;
+          }
+
+          if (response.ip && activeSectionRef.current === 'osint' && !response.osint && response.origin) {
+            triggerOsintScan(response.ip, tabId, response.origin);
+          }
+          if (response.url && activeSectionRef.current === 'subs' && !response.subdomains && response.origin) {
+            const parsed = TargetValidator.parseTarget(response.url);
+            if (parsed) {
+              triggerSubdomainScan(parsed.hostname, tabId, response.origin);
+            }
+          }
+        });
+      });
+    },
+    [triggerOsintScan, triggerSubdomainScan]
+  );
+
   const saveSettings = async () => {
     await ConfigManager.setShodanKey(shodanKeyInput.trim());
     setShowSettings(false);
-    if (audit?.ip && activeTabId) {
-      triggerOsintScan(audit.ip, activeTabId);
+    if (audit?.ip && activeTabId !== null && audit.origin) {
+      triggerOsintScan(audit.ip, activeTabId, audit.origin);
     }
-  };
-
-  const triggerOsintScan = (ip: string, tabId: number) => {
-    setLoadingOsint(true);
-    setOsintError(null);
-    chrome.runtime.sendMessage({ type: 'FETCH_OSINT', ip, tabId }, (response: ShodanHostData) => {
-      if (response && response.error) {
-        setOsintError(response.error);
-      } else {
-        setAudit((prev) => (prev ? { ...prev, osint: response } : null));
-      }
-      setLoadingOsint(false);
-    });
-  };
-
-  const triggerSubdomainScan = (hostname: string, tabId: number) => {
-    setLoadingSubs(true);
-    chrome.runtime.sendMessage({ type: 'FETCH_SUBDOMAINS', hostname, tabId }, (res: { subdomains: string[]; rootDomain: string }) => {
-      if (res) {
-        setAudit((prev) => (prev ? { ...prev, subdomains: res.subdomains } : null));
-      }
-      setLoadingSubs(false);
-    });
-  };
-
-  const requestActiveTabAudit = (forceExtract = false) => {
-    setLoading(true);
-    setOsintError(null);
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      const currentTab = tabs[0];
-      if (currentTab?.id) {
-        setActiveTabId(currentTab.id);
-        const msgType = forceExtract ? 'FORCE_EXTRACT' : 'GET_TAB_AUDIT';
-        chrome.runtime.sendMessage({ type: msgType, tabId: currentTab.id }, (response: TabAuditState | null) => {
-          setAudit(response);
-          setLoading(false);
-
-          if (response?.ip && activeTab === 'osint' && !response.osint) {
-            triggerOsintScan(response.ip, currentTab.id!);
-          }
-          if (response?.url && activeTab === 'subs' && !response.subdomains) {
-            triggerSubdomainScan(new URL(response.url).hostname, currentTab.id!);
-          }
-        });
-      } else {
-        setLoading(false);
-      }
-    });
   };
 
   useEffect(() => {
     requestActiveTabAudit(true);
-    const onTabActivated = () => requestActiveTabAudit(true);
-    const onTabUpdated = (_tabId: number, changeInfo: { status?: string }) => {
-      if (changeInfo.status === 'complete') requestActiveTabAudit(true);
+
+    const onTabActivated = () => {
+      requestActiveTabAudit(true);
+    };
+
+    const onTabUpdated = (tabId: number, changeInfo: { status?: string }) => {
+      if (tabId !== activeTabIdRef.current) return;
+      if (changeInfo.status === 'complete') {
+        requestActiveTabAudit(true);
+      }
+    };
+
+    const onTabRemoved = (tabId: number) => {
+      useAuditStore.getState().removeTab(tabId);
     };
 
     chrome.tabs.onActivated.addListener(onTabActivated);
     chrome.tabs.onUpdated.addListener(onTabUpdated);
+    chrome.tabs.onRemoved.addListener(onTabRemoved);
 
     return () => {
       chrome.tabs.onActivated.removeListener(onTabActivated);
       chrome.tabs.onUpdated.removeListener(onTabUpdated);
+      chrome.tabs.onRemoved.removeListener(onTabRemoved);
     };
-  }, []);
+  }, [requestActiveTabAudit]);
 
   useEffect(() => {
-    if (activeTab === 'osint' && audit?.ip && activeTabId && !audit.osint && !loadingOsint && !osintError) {
-      triggerOsintScan(audit.ip, activeTabId);
-    } else if (activeTab === 'subs' && audit?.url && activeTabId && !audit.subdomains && !loadingSubs) {
-      triggerSubdomainScan(new URL(audit.url).hostname, activeTabId);
+    if (
+      activeSection === 'osint' &&
+      audit?.ip &&
+      audit.origin &&
+      activeTabId !== null &&
+      !audit.osint &&
+      !loadingOsint &&
+      !osintError
+    ) {
+      triggerOsintScan(audit.ip, activeTabId, audit.origin);
+    } else if (
+      activeSection === 'subs' &&
+      audit?.url &&
+      audit.origin &&
+      activeTabId !== null &&
+      !audit.subdomains &&
+      !loadingSubs
+    ) {
+      const parsed = TargetValidator.parseTarget(audit.url);
+      if (parsed) {
+        triggerSubdomainScan(parsed.hostname, activeTabId, audit.origin);
+      }
     }
-  }, [activeTab, audit?.ip, audit?.url, activeTabId]);
+  }, [
+    activeSection,
+    audit?.ip,
+    audit?.url,
+    audit?.origin,
+    audit?.osint,
+    audit?.subdomains,
+    activeTabId,
+    loadingOsint,
+    osintError,
+    loadingSubs,
+    triggerOsintScan,
+    triggerSubdomainScan
+  ]);
+
+  const handleConfirmScope = useCallback((expectedOrigin: string) => {
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    const store = useAuditStore.getState();
+    store.setTabLoading(tabId, 'loadingScope', true);
+    store.setTabError(tabId, 'scopeError', null);
+
+    chrome.runtime.sendMessage(
+      { type: 'CONFIRM_SCOPE', tabId, expectedOrigin },
+      (res: ActionResponse<ScopeAuthorization> | undefined) => {
+        const s = useAuditStore.getState();
+        s.setTabLoading(tabId, 'loadingScope', false);
+        if (!res || res.stale) return;
+        if (!res.ok || !res.data) {
+          s.setTabError(tabId, 'scopeError', res.error || 'Falha ao confirmar escopo.');
+          return;
+        }
+        const auth = res.data;
+        s.patchTabRecon(tabId, expectedOrigin, (prev) => ({
+          origin: expectedOrigin,
+          scope: auth,
+          surface: prev?.surface,
+          jsEndpoints: prev?.jsEndpoints,
+          publicFiles: prev?.publicFiles,
+          lastUpdated: Date.now()
+        }));
+      }
+    );
+  }, []);
+
+  const handleRevokeScope = useCallback((expectedOrigin: string) => {
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    const store = useAuditStore.getState();
+    store.setTabLoading(tabId, 'loadingScope', true);
+    store.setTabError(tabId, 'scopeError', null);
+
+    chrome.runtime.sendMessage(
+      { type: 'REVOKE_SCOPE', tabId, expectedOrigin },
+      (res: ActionResponse<null> | undefined) => {
+        const s = useAuditStore.getState();
+        s.setTabLoading(tabId, 'loadingScope', false);
+        if (!res || res.stale) return;
+        s.patchTabRecon(tabId, expectedOrigin, (prev) => ({
+          origin: expectedOrigin,
+          scope: null,
+          surface: prev?.surface,
+          jsEndpoints: prev?.jsEndpoints,
+          publicFiles: prev?.publicFiles,
+          lastUpdated: Date.now()
+        }));
+      }
+    );
+  }, []);
+
+  const handleRunSurface = useCallback((expectedOrigin: string) => {
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    const store = useAuditStore.getState();
+    store.setTabLoading(tabId, 'loadingSurface', true);
+    store.setTabError(tabId, 'surfaceError', null);
+
+    chrome.runtime.sendMessage(
+      { type: 'RUN_SURFACE_EXTRACT', tabId, expectedOrigin },
+      (res: ActionResponse<SurfaceReport> | undefined) => {
+        const s = useAuditStore.getState();
+        s.setTabLoading(tabId, 'loadingSurface', false);
+        if (!res || res.stale) return;
+        if (!res.ok || !res.data) {
+          s.setTabError(tabId, 'surfaceError', res.error || 'Falha ao extrair superfície do DOM.');
+          return;
+        }
+        const report = res.data;
+        s.patchTabRecon(tabId, expectedOrigin, (prev) => ({
+          origin: expectedOrigin,
+          scope: prev?.scope ?? null,
+          surface: report,
+          jsEndpoints: prev?.jsEndpoints,
+          publicFiles: prev?.publicFiles,
+          lastUpdated: Date.now()
+        }));
+      }
+    );
+  }, []);
+
+  const handleRunJsEndpoints = useCallback((expectedOrigin: string) => {
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    const store = useAuditStore.getState();
+    store.setTabLoading(tabId, 'loadingJsEndpoints', true);
+    store.setTabError(tabId, 'jsEndpointsError', null);
+
+    chrome.runtime.sendMessage(
+      { type: 'RUN_JS_ENDPOINTS', tabId, expectedOrigin },
+      (res: ActionResponse<JsEndpointsReport> | undefined) => {
+        const s = useAuditStore.getState();
+        s.setTabLoading(tabId, 'loadingJsEndpoints', false);
+        if (!res || res.stale) return;
+        if (res.requiresScope) {
+          s.setTabError(tabId, 'jsEndpointsError', res.error || 'Confirme o escopo autorizado acima.');
+          s.patchTabRecon(tabId, expectedOrigin, (prev) => ({
+            origin: expectedOrigin,
+            scope: null,
+            surface: prev?.surface,
+            jsEndpoints: prev?.jsEndpoints,
+            publicFiles: prev?.publicFiles,
+            lastUpdated: Date.now()
+          }));
+          return;
+        }
+        if (!res.ok || !res.data) {
+          s.setTabError(tabId, 'jsEndpointsError', res.error || 'Falha ao mapear endpoints JS.');
+          return;
+        }
+        const report = res.data;
+        s.patchTabRecon(tabId, expectedOrigin, (prev) => ({
+          origin: expectedOrigin,
+          scope: prev?.scope ?? null,
+          surface: prev?.surface,
+          jsEndpoints: report,
+          publicFiles: prev?.publicFiles,
+          lastUpdated: Date.now()
+        }));
+      }
+    );
+  }, []);
+
+  const handleCheckPublicFiles = useCallback((expectedOrigin: string) => {
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    const store = useAuditStore.getState();
+    store.setTabLoading(tabId, 'loadingPublicFiles', true);
+    store.setTabError(tabId, 'publicFilesError', null);
+
+    chrome.runtime.sendMessage(
+      { type: 'CHECK_PUBLIC_FILES', tabId, expectedOrigin },
+      (res: ActionResponse<PublicFilesReport> | undefined) => {
+        const s = useAuditStore.getState();
+        s.setTabLoading(tabId, 'loadingPublicFiles', false);
+        if (!res || res.stale) return;
+        if (res.requiresScope) {
+          s.setTabError(tabId, 'publicFilesError', res.error || 'Confirme o escopo autorizado acima.');
+          s.patchTabRecon(tabId, expectedOrigin, (prev) => ({
+            origin: expectedOrigin,
+            scope: null,
+            surface: prev?.surface,
+            jsEndpoints: prev?.jsEndpoints,
+            publicFiles: prev?.publicFiles,
+            lastUpdated: Date.now()
+          }));
+          return;
+        }
+        if (!res.ok || !res.data) {
+          s.setTabError(tabId, 'publicFilesError', res.error || 'Falha ao consultar arquivos públicos.');
+          return;
+        }
+        const report = res.data;
+        s.patchTabRecon(tabId, expectedOrigin, (prev) => ({
+          origin: expectedOrigin,
+          scope: prev?.scope ?? null,
+          surface: prev?.surface,
+          jsEndpoints: prev?.jsEndpoints,
+          publicFiles: report,
+          lastUpdated: Date.now()
+        }));
+      }
+    );
+  }, []);
 
   const getGradeColor = (grade?: string) => {
     switch (grade) {
-      case 'A+': case 'A': return '#10b981';
-      case 'B': return '#06b6d4';
-      case 'C': return '#eab308';
-      case 'D': return '#f97316';
-      default: return '#ef4444';
+      case 'A+':
+      case 'A':
+        return '#10b981';
+      case 'B':
+        return '#06b6d4';
+      case 'C':
+        return '#eab308';
+      case 'D':
+        return '#f97316';
+      default:
+        return '#ef4444';
     }
   };
 
-  const totalVulns = audit?.technologies?.reduce((acc: number, t: TechMatch) => acc + (t.vulnerabilities?.length || 0), 0) || 0;
+  const parsedTarget = audit?.url ? TargetValidator.parseTarget(audit.url) : null;
+  const hostnameLabel = parsedTarget?.hostname || audit?.url || '';
+  const rootDomainLabel = parsedTarget?.rootDomain || hostnameLabel;
+  const currentSlice = activeTabId !== null ? (slice ?? createEmptyTabSlice(activeTabId)) : null;
+
+  const navButtonStyle = (isActive: boolean): React.CSSProperties => ({
+    flex: 1,
+    minWidth: 0,
+    padding: '0.4375rem 0.125rem',
+    backgroundColor: isActive ? '#0284c7' : '#1e293b',
+    color: isActive ? '#ffffff' : '#94a3b8',
+    border: 'none',
+    borderRadius: '0.25rem',
+    cursor: 'pointer',
+    fontSize: '0.5rem',
+    fontWeight: 700,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '0.125rem',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden'
+  });
 
   return (
     <div style={{ padding: '0.875rem', fontFamily: 'monospace', color: '#f8fafc', boxSizing: 'border-box' }}>
@@ -204,9 +487,9 @@ const App: React.FC = () => {
       {audit && (
         <div style={{ backgroundColor: '#1e293b', padding: '0.625rem', borderRadius: '0.375rem', marginBottom: '0.75rem', border: '1px solid #334155', fontSize: '0.6875rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', color: '#38bdf8' }}>
-            <Globe style={{ width: '0.75rem', height: '0.75rem' }} />
+            <Globe style={{ width: '0.75rem', height: '0.75rem', flexShrink: 0 }} />
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 700 }}>
-              {new URL(audit.url).hostname}
+              {hostnameLabel}
             </span>
           </div>
           {audit.ip ? (
@@ -222,23 +505,27 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {/* Navegação por Separadores */}
+      {/* Navegação por Separadores (5 abas) */}
       <nav style={{ display: 'flex', gap: '0.25rem', marginBottom: '0.75rem' }}>
-        <button onClick={() => setActiveTab('tech')} style={{ flex: 1, padding: '0.5rem 0.125rem', backgroundColor: activeTab === 'tech' ? '#0284c7' : '#1e293b', color: activeTab === 'tech' ? '#ffffff' : '#94a3b8', border: 'none', borderRadius: '0.25rem', cursor: 'pointer', fontSize: '0.5625rem', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.125rem' }}>
-          <Cpu style={{ width: '0.625rem', height: '0.625rem' }} />
+        <button onClick={() => setActiveSection('tech')} style={navButtonStyle(activeSection === 'tech')}>
+          <Cpu style={{ width: '0.625rem', height: '0.625rem', flexShrink: 0 }} />
           TECHS
         </button>
-        <button onClick={() => setActiveTab('security')} style={{ flex: 1, padding: '0.5rem 0.125rem', backgroundColor: activeTab === 'security' ? '#0284c7' : '#1e293b', color: activeTab === 'security' ? '#ffffff' : '#94a3b8', border: 'none', borderRadius: '0.25rem', cursor: 'pointer', fontSize: '0.5625rem', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.125rem' }}>
-          <Shield style={{ width: '0.625rem', height: '0.625rem' }} />
-          HEADERS
+        <button onClick={() => setActiveSection('security')} style={navButtonStyle(activeSection === 'security')}>
+          <Shield style={{ width: '0.625rem', height: '0.625rem', flexShrink: 0 }} />
+          HDRS
         </button>
-        <button onClick={() => setActiveTab('osint')} style={{ flex: 1, padding: '0.5rem 0.125rem', backgroundColor: activeTab === 'osint' ? '#0284c7' : '#1e293b', color: activeTab === 'osint' ? '#ffffff' : '#94a3b8', border: 'none', borderRadius: '0.25rem', cursor: 'pointer', fontSize: '0.5625rem', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.125rem' }}>
-          <Activity style={{ width: '0.625rem', height: '0.625rem' }} />
+        <button onClick={() => setActiveSection('osint')} style={navButtonStyle(activeSection === 'osint')}>
+          <Activity style={{ width: '0.625rem', height: '0.625rem', flexShrink: 0 }} />
           OSINT
         </button>
-        <button onClick={() => setActiveTab('subs')} style={{ flex: 1, padding: '0.5rem 0.125rem', backgroundColor: activeTab === 'subs' ? '#0284c7' : '#1e293b', color: activeTab === 'subs' ? '#ffffff' : '#94a3b8', border: 'none', borderRadius: '0.25rem', cursor: 'pointer', fontSize: '0.5625rem', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.125rem' }}>
-          <Network style={{ width: '0.625rem', height: '0.625rem' }} />
-          SUBS ({audit?.subdomains?.length ?? 0})
+        <button onClick={() => setActiveSection('subs')} style={navButtonStyle(activeSection === 'subs')}>
+          <Network style={{ width: '0.625rem', height: '0.625rem', flexShrink: 0 }} />
+          SUBS({audit?.subdomains?.length ?? 0})
+        </button>
+        <button onClick={() => setActiveSection('recon')} style={navButtonStyle(activeSection === 'recon')}>
+          <Radar style={{ width: '0.625rem', height: '0.625rem', flexShrink: 0 }} />
+          RECON
         </button>
       </nav>
 
@@ -252,7 +539,7 @@ const App: React.FC = () => {
             Nenhum dado auditado nesta aba.<br />Atualize a página no navegador (F5).
           </p>
         </div>
-      ) : activeTab === 'tech' ? (
+      ) : activeSection === 'tech' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
           {!audit.technologies || audit.technologies.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '2rem 0', color: '#64748b', fontSize: '0.75rem' }}>Nenhuma assinatura identificada.</div>
@@ -276,7 +563,7 @@ const App: React.FC = () => {
             })
           )}
         </div>
-      ) : activeTab === 'security' ? (
+      ) : activeSection === 'security' ? (
         <div>
           <div style={{ backgroundColor: '#1e293b', padding: '0.75rem', borderRadius: '0.375rem', marginBottom: '0.625rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', border: '1px solid #334155' }}>
             <div><div style={{ fontSize: '0.625rem', color: '#94a3b8' }}>CONFORMIDADE HTTP</div><div style={{ fontSize: '1.25rem', fontWeight: 800 }}>{audit.report?.scorePercentage ?? 0}%</div></div>
@@ -294,7 +581,7 @@ const App: React.FC = () => {
             ))}
           </div>
         </div>
-      ) : activeTab === 'osint' ? (
+      ) : activeSection === 'osint' ? (
         /* Painel OSINT */
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
           {!audit.ip ? (
@@ -307,7 +594,7 @@ const App: React.FC = () => {
             </div>
           ) : loadingOsint ? (
             <div style={{ textAlign: 'center', padding: '2rem 0', color: '#94a3b8', fontSize: '0.75rem' }}>
-              <Activity style={{ width: '1.25rem', height: '1.25rem', color: '#38bdf8', margin: '0 auto 0.5rem', animation: 'spin 1s linear infinite' }} />
+              <Activity style={{ width: '1.25rem', height: '1.25rem', color: '#38bdf8', margin: '0 auto 0.5rem' }} />
               A consultar infraestrutura no Shodan...
             </div>
           ) : osintError ? (
@@ -345,7 +632,7 @@ const App: React.FC = () => {
           ) : (
             <div style={{ textAlign: 'center', padding: '1.5rem 0' }}>
               <button
-                onClick={() => activeTabId && triggerOsintScan(audit.ip!, activeTabId)}
+                onClick={() => activeTabId !== null && audit.origin && triggerOsintScan(audit.ip!, activeTabId, audit.origin)}
                 style={{ padding: '0.5rem 1rem', backgroundColor: '#0284c7', color: '#fff', border: 'none', borderRadius: '0.25rem', fontSize: '0.6875rem', fontWeight: 700, cursor: 'pointer' }}
               >
                 Consultar Shodan ({audit.ip})
@@ -353,12 +640,12 @@ const App: React.FC = () => {
             </div>
           )}
         </div>
-      ) : (
+      ) : activeSection === 'subs' ? (
         /* Painel de Subdomínios (Certificate Transparency) */
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
           {loadingSubs ? (
             <div style={{ textAlign: 'center', padding: '2rem 0', color: '#94a3b8', fontSize: '0.75rem' }}>
-              <Network style={{ width: '1.25rem', height: '1.25rem', color: '#38bdf8', margin: '0 auto 0.5rem', animation: 'spin 1s linear infinite' }} />
+              <Network style={{ width: '1.25rem', height: '1.25rem', color: '#38bdf8', margin: '0 auto 0.5rem' }} />
               A consultar Certificate Transparency (crt.sh)...
             </div>
           ) : !audit.subdomains || audit.subdomains.length === 0 ? (
@@ -369,7 +656,7 @@ const App: React.FC = () => {
                 Clique no botão abaixo para forçar a consulta de CT Logs para o domínio raiz.
               </div>
               <button
-                onClick={() => activeTabId && triggerSubdomainScan(new URL(audit.url).hostname, activeTabId)}
+                onClick={() => activeTabId !== null && parsedTarget && audit.origin && triggerSubdomainScan(parsedTarget.hostname, activeTabId, audit.origin)}
                 style={{ marginTop: '0.75rem', padding: '0.375rem 0.75rem', backgroundColor: '#0284c7', color: '#fff', border: 'none', borderRadius: '0.25rem', fontSize: '0.6875rem', fontWeight: 700, cursor: 'pointer' }}
               >
                 Buscar Subdomínios
@@ -378,7 +665,7 @@ const App: React.FC = () => {
           ) : (
             <div>
               <div style={{ fontSize: '0.625rem', color: '#94a3b8', marginBottom: '0.375rem' }}>
-                DOMÍNIO RAIZ: <span style={{ color: '#38bdf8', fontWeight: 700 }}>{getRootDomainFromUrl(audit.url)}</span>
+                DOMÍNIO RAIZ: <span style={{ color: '#38bdf8', fontWeight: 700 }}>{rootDomainLabel}</span>
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', maxHeight: '350px', overflowY: 'auto' }}>
                 {audit.subdomains.map((sub) => (
@@ -401,9 +688,24 @@ const App: React.FC = () => {
             </div>
           )}
         </div>
-      )}
+      ) : activeTabId !== null && currentSlice ? (
+        <ReconTab
+          tabId={activeTabId}
+          audit={audit}
+          slice={currentSlice}
+          onConfirmScope={handleConfirmScope}
+          onRevokeScope={handleRevokeScope}
+          onRunSurface={handleRunSurface}
+          onRunJsEndpoints={handleRunJsEndpoints}
+          onCheckPublicFiles={handleCheckPublicFiles}
+        />
+      ) : null}
     </div>
   );
 };
 
-ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode><App /></React.StrictMode>);
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>
+);
