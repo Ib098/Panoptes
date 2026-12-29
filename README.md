@@ -70,13 +70,6 @@ Extensão de navegador (**Manifest V3**) que roda no painel lateral (Side Panel)
 
 ---
 
-## O que ainda é plano futuro (Roadmap)
-
-- **Audit Log local (Dexie):** persistir o campo opcional de ticket/referência e o histórico de autorizações de escopo no navegador.
-- **Ponte Local opcional (`127.0.0.1`):** desligada por padrão (atualmente existe apenas o contrato em `config-manager.ts`), planejada para quem quiser integrar ferramentas instaladas na própria máquina (`nmap`, `whatweb`, `whois`, `dig`, `curl`).
-
----
-
 ## Stack
 
 TypeScript · React 18 · Vite 5 · `@crxjs/vite-plugin` · Zustand · Dexie · Lucide React · Chrome Extensions Manifest V3
