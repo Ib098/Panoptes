@@ -62,11 +62,6 @@ Extensão de navegador (**Manifest V3**) que roda no painel lateral (Side Panel)
 - As ações são isoladas por aba (`tabId`), evitando mistura de dados ao alternar entre sites.
 - Redirecionamentos externos e alvos privados/locais (`localhost`, IPs internos, `chrome://`, etc.) são bloqueados nas ações ativas e nas consultas OSINT externas.
 - Os cookies inspecionados para detecção de stack têm apenas seus **nomes** lidos — valores sensíveis não são armazenados.
-- Relatórios técnicos e pareceres da última auditoria estão em [`docs/`](docs/):
-  - `01-CATALOGO-PRESETS-RECON.md`
-  - `02-ARQUITETURA-FASE5.md`
-  - `03-QA-REPORT.md`
-  - `04-SECURITY-AUDIT.md` (Veredito: **APROVADO**)
 
 ---
 
