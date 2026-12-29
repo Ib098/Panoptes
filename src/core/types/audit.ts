@@ -13,7 +13,7 @@ export interface TargetContext {
   isLocalOrPrivate: boolean;
 }
 
-export type ScopeAuditAction = 'CONFIRMED' | 'REVOKED' | 'AUTO_REVOKED' | 'EXPIRED';
+export type ScopeAuditAction = 'CONFIRMED' | 'REVOKED' | 'AUTO_REVOKED' | 'EXPIRED' | 'BRIDGE_RUN';
 
 export type ScopeRevokeReason =
   | 'user_action'
@@ -42,6 +42,7 @@ export interface ScopeAuditLogEntry {
   ticketRef?: string;
   reason?: ScopeRevokeReason;
   expiresAt?: number;
+  presetId?: LocalBridgePresetId;
   ackVersion: 'v1';
 }
 
@@ -189,6 +190,18 @@ export interface PanoptesExportReportV1 {
       checkedAt: string;
       results: Record<PublicFileKind, Omit<PublicFileResult, 'preview'> & { preview?: string }>;
     };
+    bridgeResults?: Array<{
+      presetId: LocalBridgePresetId;
+      tool: BridgeToolName;
+      target: string;
+      executedAt: string;
+      exitCode: number;
+      timedOut: boolean;
+      truncated: boolean;
+      durationMs: number;
+      output: string;
+      summary?: Record<string, string | number | boolean | null>;
+    }>;
   };
 }
 
@@ -203,9 +216,55 @@ export interface LocalBridgeConfig {
   enabled: boolean;
   host: '127.0.0.1';
   port: number;
+  token?: string;
 }
 
 export type LocalBridgePresetId = 'BRG-01' | 'BRG-02' | 'BRG-03' | 'BRG-04' | 'BRG-05';
+export type BridgePresetId = LocalBridgePresetId;
+
+export type BridgeToolName = 'nmap' | 'whatweb' | 'whois' | 'dig' | 'curl';
+
+export interface BridgePresetCapability {
+  id: LocalBridgePresetId;
+  tool: BridgeToolName;
+  label: string;
+  available: boolean;
+  timeoutSec: number;
+  maxOutputBytes: number;
+}
+
+export interface BridgeStatusReport {
+  enabled: boolean;
+  configured: boolean;
+  online: boolean;
+  host: '127.0.0.1';
+  port: number;
+  version?: string;
+  platform?: string;
+  maxConcurrency?: number;
+  activeJobs?: number;
+  presets?: Record<LocalBridgePresetId, BridgePresetCapability>;
+  checkedAt: number;
+  error?: string;
+}
+
+export type BridgeStatus = BridgeStatusReport;
+
+export interface BridgeRunResult {
+  presetId: LocalBridgePresetId;
+  tool: BridgeToolName;
+  target: string;
+  origin: string;
+  executedAt: number;
+  exitCode: number;
+  timedOut: boolean;
+  truncated: boolean;
+  durationMs: number;
+  output: string;
+  stderr?: string;
+  summary?: Record<string, string | number | boolean | null>;
+  error?: string;
+}
 
 export interface SurfaceSnapshot {
   pageUrl: string;
@@ -345,6 +404,7 @@ export interface TabReconState {
   surface?: SurfaceReport;
   jsEndpoints?: JsEndpointsReport;
   publicFiles?: PublicFilesReport;
+  bridgeResults?: Partial<Record<LocalBridgePresetId, BridgeRunResult>>;
   lastUpdated: number;
 }
 
@@ -376,7 +436,9 @@ export type RuntimeMessage =
   | { type: 'RUN_SURFACE_EXTRACT'; tabId: number; expectedOrigin: string }
   | { type: 'RUN_JS_ENDPOINTS'; tabId: number; expectedOrigin: string }
   | { type: 'CHECK_PUBLIC_FILES'; tabId: number; expectedOrigin: string }
-  | { type: 'GET_AUDIT_LOG'; origin?: string; limit?: number };
+  | { type: 'GET_AUDIT_LOG'; origin?: string; limit?: number }
+  | { type: 'GET_BRIDGE_STATUS' }
+  | { type: 'RUN_BRIDGE_PRESET'; tabId: number; expectedOrigin: string; presetId: LocalBridgePresetId };
 
 export interface ActionResponse<T> {
   ok: boolean;

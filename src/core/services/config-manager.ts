@@ -3,8 +3,24 @@ import type { LocalBridgeConfig } from '../types/audit';
 export const DEFAULT_LOCAL_BRIDGE_CONFIG: Readonly<LocalBridgeConfig> = {
   enabled: false,
   host: '127.0.0.1',
-  port: 0
+  port: 0,
+  token: ''
 };
+
+const CONTROL_CHARS_REGEX = /[\u0000-\u001F\u007F]/g;
+
+function normalizeBridgePort(rawPort: unknown): number {
+  if (typeof rawPort === 'number' && Number.isInteger(rawPort)) {
+    if (rawPort === 0) return 0;
+    if (rawPort >= 1024 && rawPort <= 65535) return rawPort;
+  }
+  return 0;
+}
+
+function normalizeBridgeToken(rawToken: unknown): string {
+  if (typeof rawToken !== 'string') return '';
+  return rawToken.replace(CONTROL_CHARS_REGEX, '').trim().slice(0, 256);
+}
 
 export class ConfigManager {
   private static readonly SHODAN_KEY = 'panoptes_shodan_api_key';
@@ -30,6 +46,7 @@ export class ConfigManager {
   /**
    * Contrato opcional para Ponte Local (BRG-01 a BRG-05).
    * Sempre desligada por padrão (enabled: false) e restrita a 127.0.0.1.
+   * O token fica isolado em chrome.storage.local e nunca é exportado.
    */
   public static async getLocalBridgeConfig(): Promise<LocalBridgeConfig> {
     return new Promise((resolve) => {
@@ -39,28 +56,22 @@ export class ConfigManager {
           resolve({ ...DEFAULT_LOCAL_BRIDGE_CONFIG });
           return;
         }
-        const port =
-          typeof raw.port === 'number' && Number.isInteger(raw.port) && raw.port >= 0 && raw.port <= 65535
-            ? raw.port
-            : 0;
         resolve({
           enabled: raw.enabled === true,
           host: '127.0.0.1',
-          port
+          port: normalizeBridgePort(raw.port),
+          token: normalizeBridgeToken(raw.token)
         });
       });
     });
   }
 
   public static async setLocalBridgeConfig(config: Partial<LocalBridgeConfig>): Promise<LocalBridgeConfig> {
-    const port =
-      typeof config.port === 'number' && Number.isInteger(config.port) && config.port >= 0 && config.port <= 65535
-        ? config.port
-        : 0;
     const normalized: LocalBridgeConfig = {
       enabled: config.enabled === true,
       host: '127.0.0.1',
-      port
+      port: normalizeBridgePort(config.port),
+      token: normalizeBridgeToken(config.token)
     };
     await new Promise<void>((resolve) => {
       chrome.storage.local.set({ [this.LOCAL_BRIDGE_KEY]: normalized }, () => resolve());

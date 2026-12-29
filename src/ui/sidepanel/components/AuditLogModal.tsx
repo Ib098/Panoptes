@@ -22,6 +22,8 @@ function getActionMeta(action: ScopeAuditAction): { label: string; color: string
       return { label: 'AUTO_REVOKED', color: '#f97316' };
     case 'EXPIRED':
       return { label: 'EXPIRED', color: '#94a3b8' };
+    case 'BRIDGE_RUN':
+      return { label: 'BRIDGE_RUN', color: '#38bdf8' };
   }
 }
 
@@ -247,6 +249,11 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({ currentOrigin, onC
                     aba #{entry.tabId}
                     {reasonLabel ? ` • ${reasonLabel}` : ''}
                   </div>
+                  {entry.presetId && (
+                    <div style={{ color: '#38bdf8', fontSize: '0.5625rem', marginTop: '0.125rem', fontWeight: 700 }}>
+                      Preset: {entry.presetId}
+                    </div>
+                  )}
                   {entry.ticketRef && (
                     <div style={{ color: '#cbd5e1', fontSize: '0.5625rem', marginTop: '0.125rem', wordBreak: 'break-all' }}>
                       Ticket: {entry.ticketRef}

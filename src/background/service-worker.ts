@@ -3,6 +3,7 @@ import { HeadersAnalyzer } from '../core/engines/headers-analyzer';
 import { collectSurfaceSnapshot, SurfaceExtractor } from '../core/engines/surface-extractor';
 import { TechFingerprintEngine, type PageProbePayload } from '../core/engines/tech-fingerprint';
 import { AuditLogDB } from '../core/services/audit-log-db';
+import { BridgeClient } from '../core/services/bridge-client';
 import { ConfigManager } from '../core/services/config-manager';
 import { PublicFilesChecker } from '../core/services/public-files-checker';
 import { ScopeManager } from '../core/services/scope-manager';
@@ -10,7 +11,10 @@ import { ShodanClient } from '../core/services/shodan-client';
 import { SubdomainScanner } from '../core/services/subdomain-scanner';
 import type {
   ActionResponse,
+  BridgeRunResult,
+  BridgeStatusReport,
   JsEndpointsReport,
+  LocalBridgePresetId,
   PublicFilesReport,
   RuntimeMessage,
   ScopeAuditLogEntry,
@@ -528,6 +532,108 @@ async function handleCheckPublicFiles(
   }
 }
 
+async function handleRunBridgePreset(
+  tabId: number,
+  expectedOrigin: string,
+  presetId: LocalBridgePresetId
+): Promise<ActionResponse<BridgeRunResult>> {
+  await waitPendingScopeClear(tabId);
+
+  if (!BridgeClient.isValidPresetId(presetId)) {
+    return { ok: false, error: 'Preset da Ponte Local inválido.' };
+  }
+
+  const config = await ConfigManager.getLocalBridgeConfig();
+  if (!BridgeClient.isConfigured(config)) {
+    return {
+      ok: false,
+      error: 'Ponte Local desabilitada ou não configurada (configure porta e token nas Configurações).'
+    };
+  }
+
+  const parsedExpected = TargetValidator.parsePublicTarget(expectedOrigin);
+  if (!parsedExpected) {
+    return {
+      ok: false,
+      error: 'Alvos locais ou privados são bloqueados por padrão (proteção anti-SSRF).'
+    };
+  }
+
+  let tabTarget;
+  try {
+    const tabBefore = await chrome.tabs.get(tabId);
+    tabTarget = tabBefore.url ? TargetValidator.parsePublicTarget(tabBefore.url) : null;
+    if (!tabTarget) {
+      await clearTabState(tabId, 'restricted_url');
+      return { ok: false, error: 'Página restrita ou alvo privado/local bloqueado (anti-SSRF).' };
+    }
+    if (tabTarget.origin !== parsedExpected.origin) {
+      return { ok: false, stale: true, error: 'A aba mudou de origem antes da execução na Ponte Local.' };
+    }
+  } catch {
+    return { ok: false, error: 'Não foi possível validar a aba ativa.' };
+  }
+
+  const scope = await ScopeManager.getValidScope(tabId, tabTarget.origin);
+  if (!scope) {
+    return {
+      ok: false,
+      requiresScope: true,
+      error: 'Confirme o escopo autorizado para esta origem antes de acionar a Ponte Local.'
+    };
+  }
+
+  let targetArg = tabTarget.origin;
+  if (presetId === 'BRG-01' || presetId === 'BRG-04') {
+    targetArg = tabTarget.hostname;
+  } else if (presetId === 'BRG-03') {
+    targetArg = tabTarget.rootDomain;
+  }
+
+  try {
+    const result = await BridgeClient.runPreset(config, {
+      presetId,
+      target: targetArg,
+      origin: tabTarget.origin,
+      rootDomain: tabTarget.rootDomain
+    });
+
+    await AuditLogDB.record({
+      timestamp: result.executedAt,
+      action: 'BRIDGE_RUN',
+      origin: tabTarget.origin,
+      hostname: tabTarget.hostname,
+      tabId,
+      ticketRef: scope.ticketRef,
+      presetId,
+      ackVersion: 'v1'
+    });
+
+    const tabAfter = await chrome.tabs.get(tabId);
+    const afterTarget = tabAfter.url ? TargetValidator.parseTarget(tabAfter.url) : null;
+    if (!afterTarget || afterTarget.origin !== tabTarget.origin) {
+      return { ok: false, stale: true, error: 'A aba mudou de origem durante a execução na Ponte Local.' };
+    }
+
+    const current = auditCache.get(tabId);
+    if (current && current.origin === tabTarget.origin) {
+      const recon = getOrResetRecon(current, tabTarget.origin);
+      recon.bridgeResults = {
+        ...(recon.bridgeResults ?? {}),
+        [presetId]: result
+      };
+      recon.lastUpdated = Date.now();
+    }
+
+    return { ok: true, data: result };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Falha ao executar preset na Ponte Local.'
+    };
+  }
+}
+
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   // APPSEC-04: ao detectar navegação para página restrita, limpa cache e revoga escopo imediatamente
   const candidateUrl = changeInfo.url ?? tab?.url;
@@ -726,6 +832,24 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
 
   if (message.type === 'CHECK_PUBLIC_FILES') {
     void handleCheckPublicFiles(message.tabId, message.expectedOrigin).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.type === 'GET_BRIDGE_STATUS') {
+    (async (): Promise<void> => {
+      const config = await ConfigManager.getLocalBridgeConfig();
+      const status = await BridgeClient.checkStatus(config);
+      const resp: ActionResponse<BridgeStatusReport> = { ok: true, data: status };
+      sendResponse(resp);
+    })();
+    return true;
+  }
+
+  if (message.type === 'RUN_BRIDGE_PRESET') {
+    (async (): Promise<void> => {
+      const resp = await handleRunBridgePreset(message.tabId, message.expectedOrigin, message.presetId);
+      sendResponse(resp);
+    })();
     return true;
   }
 

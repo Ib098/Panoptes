@@ -27,7 +27,10 @@ import { ReportExporter } from '../../core/services/report-exporter';
 import { TargetValidator } from '../../core/utils/target-validator';
 import type {
   ActionResponse,
+  BridgeRunResult,
+  BridgeStatusReport,
   JsEndpointsReport,
+  LocalBridgePresetId,
   PublicFilesReport,
   ScopeAuthorization,
   SurfaceReport,
@@ -70,12 +73,46 @@ const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [showAuditLog, setShowAuditLog] = useState(false);
   const [shodanKeyInput, setShodanKeyInput] = useState('');
+  const [bridgeEnabledInput, setBridgeEnabledInput] = useState(false);
+  const [bridgePortInput, setBridgePortInput] = useState('8765');
+  const [bridgeTokenInput, setBridgeTokenInput] = useState('');
+  const [bridgeConfigError, setBridgeConfigError] = useState<string | null>(null);
+  const [bridgeStatus, setBridgeStatus] = useState<BridgeStatusReport | null>(null);
+  const [loadingBridgeStatus, setLoadingBridgeStatus] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+
+  const refreshBridgeStatus = useCallback(() => {
+    setLoadingBridgeStatus(true);
+    chrome.runtime.sendMessage(
+      { type: 'GET_BRIDGE_STATUS' },
+      (res: ActionResponse<BridgeStatusReport> | undefined) => {
+        setLoadingBridgeStatus(false);
+        if (chrome.runtime.lastError || !res || !res.ok || !res.data) {
+          setBridgeStatus({
+            enabled: false,
+            configured: false,
+            online: false,
+            host: '127.0.0.1',
+            port: 0,
+            checkedAt: Date.now(),
+            error: res?.error || 'Falha ao consultar status da Ponte Local.'
+          });
+          return;
+        }
+        setBridgeStatus(res.data);
+      }
+    );
+  }, []);
 
   useEffect(() => {
     ConfigManager.getShodanKey().then((key) => {
       if (key) setShodanKeyInput(key);
+    });
+    ConfigManager.getLocalBridgeConfig().then((cfg) => {
+      setBridgeEnabledInput(cfg.enabled);
+      setBridgePortInput(cfg.port > 0 ? String(cfg.port) : '8765');
+      setBridgeTokenInput(cfg.token ?? '');
     });
   }, []);
 
@@ -167,7 +204,32 @@ const App: React.FC = () => {
   );
 
   const saveSettings = async () => {
+    setBridgeConfigError(null);
+    const parsedPort = Number.parseInt(bridgePortInput.trim(), 10);
+    const trimmedToken = bridgeTokenInput.trim();
+
+    if (bridgeEnabledInput) {
+      if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
+        setBridgeConfigError('Informe uma porta válida entre 1024 e 65535.');
+        return;
+      }
+      if (!trimmedToken) {
+        setBridgeConfigError('Informe o token X-Panoptes-Token exibido no terminal da Ponte Local.');
+        return;
+      }
+    }
+
+    const safePort =
+      Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535 ? parsedPort : 0;
+
     await ConfigManager.setShodanKey(shodanKeyInput.trim());
+    await ConfigManager.setLocalBridgeConfig({
+      enabled: bridgeEnabledInput,
+      host: '127.0.0.1',
+      port: bridgeEnabledInput ? parsedPort : safePort,
+      token: trimmedToken
+    });
+    refreshBridgeStatus();
     setShowSettings(false);
     if (audit?.ip && activeTabId !== null && audit.origin) {
       triggerOsintScan(audit.ip, activeTabId, audit.origin);
@@ -266,6 +328,7 @@ const App: React.FC = () => {
           surface: prev?.surface,
           jsEndpoints: prev?.jsEndpoints,
           publicFiles: prev?.publicFiles,
+          bridgeResults: prev?.bridgeResults,
           lastUpdated: Date.now()
         }));
       }
@@ -291,6 +354,7 @@ const App: React.FC = () => {
           surface: prev?.surface,
           jsEndpoints: prev?.jsEndpoints,
           publicFiles: prev?.publicFiles,
+          bridgeResults: prev?.bridgeResults,
           lastUpdated: Date.now()
         }));
       }
@@ -321,6 +385,7 @@ const App: React.FC = () => {
           surface: report,
           jsEndpoints: prev?.jsEndpoints,
           publicFiles: prev?.publicFiles,
+          bridgeResults: prev?.bridgeResults,
           lastUpdated: Date.now()
         }));
       }
@@ -363,6 +428,54 @@ const App: React.FC = () => {
           surface: prev?.surface,
           jsEndpoints: report,
           publicFiles: prev?.publicFiles,
+          bridgeResults: prev?.bridgeResults,
+          lastUpdated: Date.now()
+        }));
+      }
+    );
+  }, []);
+
+  const handleRunBridgePreset = useCallback((expectedOrigin: string, presetId: LocalBridgePresetId) => {
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    const store = useAuditStore.getState();
+    store.setTabBridgeLoading(tabId, presetId);
+    store.setTabError(tabId, 'bridgeError', null);
+
+    chrome.runtime.sendMessage(
+      { type: 'RUN_BRIDGE_PRESET', tabId, expectedOrigin, presetId },
+      (res: ActionResponse<BridgeRunResult> | undefined) => {
+        const s = useAuditStore.getState();
+        s.setTabBridgeLoading(tabId, null);
+        if (!res || res.stale) return;
+        if (res.requiresScope) {
+          s.setTabError(tabId, 'bridgeError', res.error || 'Confirme o escopo autorizado acima.');
+          s.patchTabRecon(tabId, expectedOrigin, (prev) => ({
+            origin: expectedOrigin,
+            scope: null,
+            surface: prev?.surface,
+            jsEndpoints: prev?.jsEndpoints,
+            publicFiles: prev?.publicFiles,
+            bridgeResults: prev?.bridgeResults,
+            lastUpdated: Date.now()
+          }));
+          return;
+        }
+        if (!res.ok || !res.data) {
+          s.setTabError(tabId, 'bridgeError', res.error || 'Falha ao executar preset na Ponte Local.');
+          return;
+        }
+        const runResult = res.data;
+        s.patchTabRecon(tabId, expectedOrigin, (prev) => ({
+          origin: expectedOrigin,
+          scope: prev?.scope ?? null,
+          surface: prev?.surface,
+          jsEndpoints: prev?.jsEndpoints,
+          publicFiles: prev?.publicFiles,
+          bridgeResults: {
+            ...(prev?.bridgeResults ?? {}),
+            [presetId]: runResult
+          },
           lastUpdated: Date.now()
         }));
       }
@@ -405,6 +518,7 @@ const App: React.FC = () => {
           surface: prev?.surface,
           jsEndpoints: prev?.jsEndpoints,
           publicFiles: report,
+          bridgeResults: prev?.bridgeResults,
           lastUpdated: Date.now()
         }));
       }
@@ -492,15 +606,15 @@ const App: React.FC = () => {
       {/* Modal de Configurações */}
       {showSettings && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(15, 23, 42, 0.9)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-          <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '0.375rem', padding: '1rem', width: '100%' }}>
+          <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '0.375rem', padding: '1rem', width: '100%', maxHeight: '90vh', overflowY: 'auto' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-              <span style={{ fontWeight: 700, fontSize: '0.875rem' }}>Configurações (BYOK)</span>
+              <span style={{ fontWeight: 700, fontSize: '0.875rem' }}>Configurações</span>
               <button onClick={() => setShowSettings(false)} style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer' }}>
                 <X style={{ width: '1rem', height: '1rem' }} />
               </button>
             </div>
             <div style={{ marginBottom: '1rem' }}>
-              <label style={{ display: 'block', fontSize: '0.6875rem', color: '#94a3b8', marginBottom: '0.25rem' }}>Shodan API Key</label>
+              <label style={{ display: 'block', fontSize: '0.6875rem', color: '#94a3b8', marginBottom: '0.25rem' }}>Shodan API Key (BYOK)</label>
               <input
                 type="password"
                 value={shodanKeyInput}
@@ -509,8 +623,71 @@ const App: React.FC = () => {
                 placeholder="Insira a sua chave do Shodan..."
               />
             </div>
+
+            <div style={{ borderTop: '1px solid #334155', paddingTop: '0.75rem', marginBottom: '0.75rem' }}>
+              <div style={{ fontSize: '0.6875rem', fontWeight: 700, color: '#f8fafc', marginBottom: '0.25rem' }}>
+                Ponte Local Opcional (127.0.0.1)
+              </div>
+              <div style={{ fontSize: '0.5625rem', color: '#94a3b8', marginBottom: '0.5rem', lineHeight: 1.4 }}>
+                Desligada por padrão. O token fica apenas em <code>chrome.storage.local</code> e nunca é exportado.
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', fontSize: '0.6875rem', color: '#cbd5e1', marginBottom: '0.5rem', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={bridgeEnabledInput}
+                  onChange={(e) => {
+                    setBridgeEnabledInput(e.target.checked);
+                    setBridgeConfigError(null);
+                  }}
+                />
+                Ativar Ponte Local (127.0.0.1)
+              </label>
+
+              <div style={{ marginBottom: '0.5rem' }}>
+                <label style={{ display: 'block', fontSize: '0.625rem', color: '#94a3b8', marginBottom: '0.25rem' }}>
+                  Porta (1024–65535)
+                </label>
+                <input
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  disabled={!bridgeEnabledInput}
+                  value={bridgePortInput}
+                  onChange={(e) => {
+                    setBridgePortInput(e.target.value);
+                    setBridgeConfigError(null);
+                  }}
+                  style={{ width: '100%', padding: '0.4375rem', backgroundColor: '#0f172a', border: '1px solid #334155', color: bridgeEnabledInput ? '#f8fafc' : '#64748b', borderRadius: '0.25rem', fontFamily: 'monospace', fontSize: '0.75rem', boxSizing: 'border-box' }}
+                  placeholder="8765"
+                />
+              </div>
+
+              <div style={{ marginBottom: '0.5rem' }}>
+                <label style={{ display: 'block', fontSize: '0.625rem', color: '#94a3b8', marginBottom: '0.25rem' }}>
+                  Token (X-Panoptes-Token)
+                </label>
+                <input
+                  type="password"
+                  disabled={!bridgeEnabledInput}
+                  value={bridgeTokenInput}
+                  onChange={(e) => {
+                    setBridgeTokenInput(e.target.value);
+                    setBridgeConfigError(null);
+                  }}
+                  style={{ width: '100%', padding: '0.4375rem', backgroundColor: '#0f172a', border: '1px solid #334155', color: bridgeEnabledInput ? '#f8fafc' : '#64748b', borderRadius: '0.25rem', fontFamily: 'monospace', fontSize: '0.75rem', boxSizing: 'border-box' }}
+                  placeholder="Cole o token exibido no terminal..."
+                />
+              </div>
+
+              {bridgeConfigError && (
+                <div style={{ backgroundColor: '#450a0a', border: '1px solid #7f1d1d', borderRadius: '0.25rem', padding: '0.375rem 0.5rem', fontSize: '0.625rem', color: '#fca5a5', marginBottom: '0.5rem' }}>
+                  {bridgeConfigError}
+                </div>
+              )}
+            </div>
+
             <button onClick={saveSettings} style={{ width: '100%', padding: '0.5rem', backgroundColor: '#0284c7', color: '#fff', border: 'none', borderRadius: '0.25rem', fontWeight: 700, cursor: 'pointer', fontSize: '0.75rem' }}>
-              Guardar Chave
+              Guardar Configurações
             </button>
           </div>
         </div>
@@ -796,6 +973,11 @@ const App: React.FC = () => {
           onRunSurface={handleRunSurface}
           onRunJsEndpoints={handleRunJsEndpoints}
           onCheckPublicFiles={handleCheckPublicFiles}
+          bridgeStatus={bridgeStatus}
+          loadingBridgeStatus={loadingBridgeStatus}
+          onRefreshBridgeStatus={refreshBridgeStatus}
+          onRunBridgePreset={handleRunBridgePreset}
+          onOpenSettings={() => setShowSettings(true)}
         />
       ) : null}
     </div>

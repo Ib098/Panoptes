@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { TabAuditState, TabReconState } from '../../../core/types/audit';
+import type { LocalBridgePresetId, TabAuditState, TabReconState } from '../../../core/types/audit';
 import type { ShodanHostData } from '../../../core/services/shodan-client';
 
 export type SidepanelTabKey = 'tech' | 'security' | 'osint' | 'subs' | 'recon';
@@ -18,7 +18,8 @@ export type ErrorField =
   | 'surfaceError'
   | 'jsEndpointsError'
   | 'publicFilesError'
-  | 'scopeError';
+  | 'scopeError'
+  | 'bridgeError';
 
 export interface TabPanelSlice {
   tabId: number;
@@ -35,6 +36,8 @@ export interface TabPanelSlice {
   publicFilesError: string | null;
   loadingScope: boolean;
   scopeError: string | null;
+  loadingBridgePreset: LocalBridgePresetId | null;
+  bridgeError: string | null;
   requestSeq: number;
 }
 
@@ -54,6 +57,8 @@ export function createEmptyTabSlice(tabId: number): TabPanelSlice {
     publicFilesError: null,
     loadingScope: false,
     scopeError: null,
+    loadingBridgePreset: null,
+    bridgeError: null,
     requestSeq: 0
   };
 }
@@ -75,6 +80,7 @@ export interface AuditStoreState {
     updater: (prev: TabReconState | undefined) => TabReconState
   ) => void;
   setTabLoading: (tabId: number, field: LoadingField, value: boolean) => void;
+  setTabBridgeLoading: (tabId: number, presetId: LocalBridgePresetId | null) => void;
   setTabError: (tabId: number, field: ErrorField, message: string | null) => void;
   removeTab: (tabId: number) => void;
 }
@@ -147,6 +153,8 @@ export const useAuditStore = create<AuditStoreState>((set, get) => ({
             jsEndpointsError: shouldReset ? null : existing.jsEndpointsError,
             publicFilesError: shouldReset ? null : existing.publicFilesError,
             scopeError: shouldReset ? null : existing.scopeError,
+            bridgeError: shouldReset ? null : existing.bridgeError,
+            loadingBridgePreset: shouldReset ? null : existing.loadingBridgePreset,
             loadingSurface: shouldReset ? false : existing.loadingSurface,
             loadingJsEndpoints: shouldReset ? false : existing.loadingJsEndpoints,
             loadingPublicFiles: shouldReset ? false : existing.loadingPublicFiles,
@@ -236,6 +244,21 @@ export const useAuditStore = create<AuditStoreState>((set, get) => ({
           [tabId]: {
             ...existing,
             [field]: value
+          }
+        }
+      };
+    });
+  },
+
+  setTabBridgeLoading: (tabId, presetId) => {
+    set((state) => {
+      const existing = state.byTabId[tabId] ?? createEmptyTabSlice(tabId);
+      return {
+        byTabId: {
+          ...state.byTabId,
+          [tabId]: {
+            ...existing,
+            loadingBridgePreset: presetId
           }
         }
       };

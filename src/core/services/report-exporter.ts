@@ -220,6 +220,22 @@ export class ReportExporter {
               checkedAt: toIso(audit.recon.publicFiles.checkedAt),
               results: audit.recon.publicFiles.results
             }
+          : undefined,
+        bridgeResults: audit.recon?.bridgeResults
+          ? Object.values(audit.recon.bridgeResults)
+              .filter((item): item is NonNullable<typeof item> => Boolean(item))
+              .map((item) => ({
+                presetId: item.presetId,
+                tool: item.tool,
+                target: item.target,
+                executedAt: toIso(item.executedAt),
+                exitCode: item.exitCode,
+                timedOut: item.timedOut,
+                truncated: item.truncated,
+                durationMs: item.durationMs,
+                output: item.output,
+                summary: item.summary
+              }))
           : undefined
       }
     };
@@ -396,7 +412,25 @@ export class ReportExporter {
       }
     }
 
-    if (!p.recon.surface && !p.recon.jsEndpoints && !p.recon.publicFiles) {
+    if (p.recon.bridgeResults && p.recon.bridgeResults.length > 0) {
+      lines.push(`### 7.4 Ponte Local Opcional (BRG)`);
+      lines.push('');
+      for (const br of p.recon.bridgeResults) {
+        lines.push(
+          `- ${formatInlineCode(br.presetId)} (${formatInlineCode(br.tool)}) | alvo: ${formatInlineCode(br.target)} | exitCode: ${br.exitCode}${br.timedOut ? ' _(timeout)_' : ''}${br.truncated ? ' _(truncado)_' : ''}`
+        );
+        if (br.output) {
+          const capped = br.output.length > MAX_MD_PREVIEW_CHARS
+            ? `${br.output.slice(0, MAX_MD_PREVIEW_CHARS)}\n... [truncado]`
+            : br.output;
+          lines.push('');
+          lines.push(formatFencedBlock(capped, 'text'));
+          lines.push('');
+        }
+      }
+    }
+
+    if (!p.recon.surface && !p.recon.jsEndpoints && !p.recon.publicFiles && (!p.recon.bridgeResults || p.recon.bridgeResults.length === 0)) {
       lines.push(`_Nenhuma coleta da aba RECON executada para esta aba._`);
     }
 

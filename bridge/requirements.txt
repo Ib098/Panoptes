@@ -1,0 +1,3 @@
+# Panoptes Local Bridge (Opcional)
+# Este servidor usa exclusivamente a biblioteca padrão (stdlib) do Python 3.11+.
+# Nenhuma dependência pip obrigatória é necessária.

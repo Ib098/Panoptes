@@ -4,3 +4,7 @@ dist/
 
 docs/
 CONTEXTO-PROJETO.md
+
+# Python cache
+__pycache__/
+*.py[cod]

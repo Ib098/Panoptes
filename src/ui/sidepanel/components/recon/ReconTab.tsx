@@ -1,13 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Ban, FolderSearch, FileText, Globe } from 'lucide-react';
+import { Ban, FolderSearch, FileText, Globe, Terminal } from 'lucide-react';
 import { TargetValidator } from '../../../../core/utils/target-validator';
 import { DorksGenerator } from '../../../../core/services/dorks-generator';
-import type { TabAuditState } from '../../../../core/types/audit';
+import type { BridgeStatusReport, LocalBridgePresetId, TabAuditState } from '../../../../core/types/audit';
 import type { TabPanelSlice } from '../../store/useAuditStore';
 import { ScopeGuardBanner } from './ScopeGuardBanner';
 import { SurfaceSection } from './SurfaceSection';
 import { PublicFilesSection } from './PublicFilesSection';
 import { DorksSection } from './DorksSection';
+import { LocalBridgeSection } from './LocalBridgeSection';
 
 interface ReconTabProps {
   tabId: number;
@@ -18,9 +19,14 @@ interface ReconTabProps {
   onRunSurface: (origin: string) => void;
   onRunJsEndpoints: (origin: string) => void;
   onCheckPublicFiles: (origin: string) => void;
+  bridgeStatus: BridgeStatusReport | null;
+  loadingBridgeStatus: boolean;
+  onRefreshBridgeStatus: () => void;
+  onRunBridgePreset: (origin: string, presetId: LocalBridgePresetId) => void;
+  onOpenSettings: () => void;
 }
 
-type ReconSubTab = 'surface' | 'files' | 'dorks';
+type ReconSubTab = 'surface' | 'files' | 'dorks' | 'bridge';
 
 export const ReconTab: React.FC<ReconTabProps> = ({
   tabId,
@@ -30,7 +36,12 @@ export const ReconTab: React.FC<ReconTabProps> = ({
   onRevokeScope,
   onRunSurface,
   onRunJsEndpoints,
-  onCheckPublicFiles
+  onCheckPublicFiles,
+  bridgeStatus,
+  loadingBridgeStatus,
+  onRefreshBridgeStatus,
+  onRunBridgePreset,
+  onOpenSettings
 }) => {
   const [subTab, setSubTab] = useState<ReconSubTab>('surface');
   const [highlightScope, setHighlightScope] = useState(false);
@@ -63,6 +74,12 @@ export const ReconTab: React.FC<ReconTabProps> = ({
   useEffect(() => {
     setHighlightScope(false);
   }, [tabId, target?.origin]);
+
+  useEffect(() => {
+    if (subTab === 'bridge') {
+      onRefreshBridgeStatus();
+    }
+  }, [subTab, onRefreshBridgeStatus]);
 
   if (!target || !dorksBundle) {
     return (
@@ -171,6 +188,28 @@ export const ReconTab: React.FC<ReconTabProps> = ({
           <Globe style={{ width: '0.6875rem', height: '0.6875rem' }} />
           Dorks ({dorksBundle.entries.length})
         </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('bridge')}
+          style={{
+            flex: 1,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '0.25rem',
+            padding: '0.375rem 0.25rem',
+            backgroundColor: subTab === 'bridge' ? '#0284c7' : '#1e293b',
+            color: subTab === 'bridge' ? '#fff' : '#94a3b8',
+            border: '1px solid #334155',
+            borderRadius: '0.25rem',
+            fontSize: '0.625rem',
+            fontWeight: 700,
+            cursor: 'pointer'
+          }}
+        >
+          <Terminal style={{ width: '0.6875rem', height: '0.6875rem' }} />
+          Ponte
+        </button>
       </div>
 
       {subTab === 'surface' && (
@@ -205,6 +244,21 @@ export const ReconTab: React.FC<ReconTabProps> = ({
           bundle={dorksBundle}
           isLocalOrPrivate={target.isLocalOrPrivate}
           observedIp={audit.ip}
+        />
+      )}
+
+      {subTab === 'bridge' && (
+        <LocalBridgeSection
+          status={bridgeStatus}
+          loadingStatus={loadingBridgeStatus}
+          results={recon?.bridgeResults}
+          loadingPreset={slice.loadingBridgePreset}
+          error={slice.bridgeError}
+          hasScope={Boolean(validScope)}
+          onRefreshStatus={onRefreshBridgeStatus}
+          onRunPreset={(presetId) => onRunBridgePreset(target.origin, presetId)}
+          onRequireScope={() => setHighlightScope(true)}
+          onOpenSettings={onOpenSettings}
         />
       )}
     </div>

@@ -50,6 +50,7 @@ export class AuditLogDB {
         ticketRef: sanitizeTicketRef(entry.ticketRef),
         reason: entry.reason,
         expiresAt: entry.expiresAt,
+        presetId: entry.presetId,
         ackVersion: 'v1'
       };
 
