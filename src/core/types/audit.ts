@@ -219,10 +219,26 @@ export interface LocalBridgeConfig {
   token?: string;
 }
 
-export type LocalBridgePresetId = 'BRG-01' | 'BRG-02' | 'BRG-03' | 'BRG-04' | 'BRG-05';
+export type LocalBridgePresetId =
+  | 'BRG-01'
+  | 'BRG-02'
+  | 'BRG-03'
+  | 'BRG-04'
+  | 'BRG-05'
+  | 'BRG-06'
+  | 'BRG-07'
+  | 'BRG-08';
 export type BridgePresetId = LocalBridgePresetId;
 
-export type BridgeToolName = 'nmap' | 'whatweb' | 'whois' | 'dig' | 'curl';
+export type BridgeToolName =
+  | 'nmap'
+  | 'whatweb'
+  | 'whois'
+  | 'dig'
+  | 'curl'
+  | 'sslyze'
+  | 'dnstwist'
+  | 'tcptraceroute';
 
 export interface BridgePresetCapability {
   id: LocalBridgePresetId;

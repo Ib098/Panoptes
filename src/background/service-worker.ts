@@ -584,9 +584,9 @@ async function handleRunBridgePreset(
   }
 
   let targetArg = tabTarget.origin;
-  if (presetId === 'BRG-01' || presetId === 'BRG-04') {
+  if (presetId === 'BRG-01' || presetId === 'BRG-04' || presetId === 'BRG-06' || presetId === 'BRG-08') {
     targetArg = tabTarget.hostname;
-  } else if (presetId === 'BRG-03') {
+  } else if (presetId === 'BRG-03' || presetId === 'BRG-07') {
     targetArg = tabTarget.rootDomain;
   }
 

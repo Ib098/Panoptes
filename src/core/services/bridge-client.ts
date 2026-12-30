@@ -12,7 +12,10 @@ export const ALLOWED_BRIDGE_PRESETS: readonly LocalBridgePresetId[] = [
   'BRG-02',
   'BRG-03',
   'BRG-04',
-  'BRG-05'
+  'BRG-05',
+  'BRG-06',
+  'BRG-07',
+  'BRG-08'
 ] as const;
 
 const PRESET_TO_TOOL: Record<LocalBridgePresetId, BridgeToolName> = {
@@ -20,11 +23,14 @@ const PRESET_TO_TOOL: Record<LocalBridgePresetId, BridgeToolName> = {
   'BRG-02': 'whatweb',
   'BRG-03': 'whois',
   'BRG-04': 'dig',
-  'BRG-05': 'curl'
+  'BRG-05': 'curl',
+  'BRG-06': 'sslyze',
+  'BRG-07': 'dnstwist',
+  'BRG-08': 'tcptraceroute'
 };
 
 const STATUS_TIMEOUT_MS = 5_000;
-const RUN_TIMEOUT_MS = 70_000;
+const RUN_TIMEOUT_MS = 75_000;
 const MIN_TOKEN_LENGTH = 16;
 
 function buildBaseUrl(port: number): string {
@@ -190,7 +196,7 @@ export class BridgeClient {
         presetId: params.presetId,
         target: params.target
       };
-      if (params.presetId === 'BRG-04' && params.rootDomain) {
+      if ((params.presetId === 'BRG-04' || params.presetId === 'BRG-07') && params.rootDomain) {
         payload.rootDomain = params.rootDomain;
       }
 

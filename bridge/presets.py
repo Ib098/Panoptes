@@ -1,4 +1,4 @@
-"""Catálogo fechado de presets BRG-01..BRG-05 da Ponte Local Panoptes (shell=False)."""
+"""Catálogo fechado de presets BRG-01..BRG-08 da Ponte Local Panoptes (shell=False)."""
 
 from __future__ import annotations
 
@@ -77,6 +77,30 @@ PRESET_SPECS: dict[str, PresetSpec] = {
         timeout_sec=15,
         max_output_bytes=65536,
         candidates=("curl",),
+    ),
+    "BRG-06": PresetSpec(
+        id="BRG-06",
+        tool="sslyze",
+        label="TLS/Certificado/Protocolos/Cifras (leitura)",
+        timeout_sec=60,
+        max_output_bytes=131072,
+        candidates=("sslyze",),
+    ),
+    "BRG-07": PresetSpec(
+        id="BRG-07",
+        tool="dnstwist",
+        label="Typosquatting / Variações de Marca (--registered)",
+        timeout_sec=60,
+        max_output_bytes=65536,
+        candidates=("dnstwist",),
+    ),
+    "BRG-08": PresetSpec(
+        id="BRG-08",
+        tool="tcptraceroute",
+        label="Diagnóstico de Rota TCP (porta 443)",
+        timeout_sec=30,
+        max_output_bytes=65536,
+        candidates=("tcptraceroute",),
     ),
 }
 
@@ -507,6 +531,91 @@ class PresetRunner:
             },
         }
 
+    def _run_brg_06_sslyze(self, binary: str, target: str, spec: PresetSpec) -> dict[str, Any]:
+        clean_host = validate_public_hostname_or_ip(target, allow_ip=False)
+        resolve_and_verify_public_host(clean_host)
+        args = [
+            binary,
+            "--certinfo",
+            "--sslv2",
+            "--sslv3",
+            "--tlsv1",
+            "--tlsv1_1",
+            "--tlsv1_2",
+            "--tlsv1_3",
+            "--",
+            f"{clean_host}:443",
+        ]
+        code, out, err, timed_out, truncated = self._run_capped_process(
+            args, spec.timeout_sec, spec.max_output_bytes
+        )
+        return {
+            "target": clean_host,
+            "exitCode": code,
+            "timedOut": timed_out,
+            "truncated": truncated,
+            "output": out,
+            "stderr": err,
+        }
+
+    def _run_brg_07_dnstwist(
+        self,
+        binary: str,
+        target: str,
+        root_domain: str | None,
+        spec: PresetSpec,
+    ) -> dict[str, Any]:
+        raw_domain = root_domain if root_domain else target
+        clean_root = validate_public_hostname_or_ip(raw_domain, allow_ip=False)
+        resolve_and_verify_public_host(clean_root)
+        args = [
+            binary,
+            "--registered",
+            "--format",
+            "list",
+            clean_root,
+        ]
+        code, out, err, timed_out, truncated = self._run_capped_process(
+            args, spec.timeout_sec, spec.max_output_bytes
+        )
+        return {
+            "target": clean_root,
+            "exitCode": code,
+            "timedOut": timed_out,
+            "truncated": truncated,
+            "output": out,
+            "stderr": err,
+        }
+
+    def _run_brg_08_tcptraceroute(self, binary: str, target: str, spec: PresetSpec) -> dict[str, Any]:
+        clean_target = validate_public_hostname_or_ip(target, allow_ip=True)
+        resolved_ips = resolve_and_verify_public_host(clean_target)
+        trace_ip = resolved_ips[0] if resolved_ips else clean_target
+        args = [
+            binary,
+            "-m",
+            "20",
+            "-q",
+            "1",
+            trace_ip,
+            "443",
+        ]
+        code, out, err, timed_out, truncated = self._run_capped_process(
+            args, spec.timeout_sec, spec.max_output_bytes
+        )
+        return {
+            "target": clean_target,
+            "exitCode": code,
+            "timedOut": timed_out,
+            "truncated": truncated,
+            "output": out,
+            "stderr": err,
+            "summary": {
+                "resolvedIp": trace_ip,
+                "port": 443,
+            },
+        }
+
     def run(
         self,
         preset_id: str,
@@ -537,8 +646,14 @@ class PresetRunner:
                 payload = self._run_brg_03_whois(binary, target, spec)
             elif preset_id == "BRG-04":
                 payload = self._run_brg_04_dig(binary, target, root_domain, spec)
-            else:
+            elif preset_id == "BRG-05":
                 payload = self._run_brg_05_curl(binary, target, spec)
+            elif preset_id == "BRG-06":
+                payload = self._run_brg_06_sslyze(binary, target, spec)
+            elif preset_id == "BRG-07":
+                payload = self._run_brg_07_dnstwist(binary, target, root_domain, spec)
+            else:
+                payload = self._run_brg_08_tcptraceroute(binary, target, spec)
 
             duration_ms = int((time.monotonic() - started) * 1000)
             return {

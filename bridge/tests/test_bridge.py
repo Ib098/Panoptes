@@ -212,7 +212,13 @@ class TestBridgePresetsAndHttp(unittest.TestCase):
         presets = data.get("presets")
         self.assertIsInstance(presets, dict)
         assert isinstance(presets, dict)
-        self.assertEqual(set(presets.keys()), {"BRG-01", "BRG-02", "BRG-03", "BRG-04", "BRG-05"})
+        self.assertEqual(
+            set(presets.keys()),
+            {"BRG-01", "BRG-02", "BRG-03", "BRG-04", "BRG-05", "BRG-06", "BRG-07", "BRG-08"},
+        )
+        self.assertEqual(presets["BRG-06"]["tool"], "sslyze")
+        self.assertEqual(presets["BRG-07"]["tool"], "dnstwist")
+        self.assertEqual(presets["BRG-08"]["tool"], "tcptraceroute")
         for item in presets.values():
             self.assertNotIn("path", item)
             self.assertNotIn("binary", item)
@@ -423,9 +429,128 @@ class TestBridgePresetsAndHttp(unittest.TestCase):
         self.assertEqual(calls[0][5:], ["example.com", "A"])
         self.assertEqual(calls[-1][5:], ["_dmarc.example.com", "TXT"])
 
+    def test_sslyze_readonly_flags_and_anti_ssrf(self) -> None:
+        runner = PresetRunner()
+        calls: list[tuple[list[str], float]] = []
+
+        def fake_proc(args: list[str], timeout: float, _cap: int):
+            calls.append((args, timeout))
+            return 0, "SCAN RESULTS: TLS 1.3 OK", "", False, False
+
+        with (
+            mock.patch("presets.find_preset_binary", return_value="sslyze"),
+            mock.patch("presets.resolve_and_verify_public_host", return_value=["93.184.216.34"]),
+            mock.patch.object(runner, "_run_capped_process", side_effect=fake_proc),
+        ):
+            res = runner.run("BRG-06", "example.com")
+
+        self.assertEqual(res["target"], "example.com")
+        self.assertEqual(res["tool"], "sslyze")
+        self.assertEqual(len(calls), 1)
+        args, timeout = calls[0]
+        self.assertEqual(timeout, 60)
+        self.assertEqual(
+            args,
+            [
+                "sslyze",
+                "--certinfo",
+                "--sslv2",
+                "--sslv3",
+                "--tlsv1",
+                "--tlsv1_1",
+                "--tlsv1_2",
+                "--tlsv1_3",
+                "--",
+                "example.com:443",
+            ],
+        )
+        for invasive in ("--heartbleed", "--robot", "--openssl_ccs", "--reneg"):
+            self.assertNotIn(invasive, args)
+
+        with (
+            mock.patch("presets.find_preset_binary", return_value="sslyze"),
+            mock.patch(
+                "presets.resolve_and_verify_public_host",
+                side_effect=SecurityValidationError("IP privado bloqueado"),
+            ),
+        ):
+            with self.assertRaises(SecurityValidationError):
+                runner.run("BRG-06", "rebind.example.com")
+
+    def test_dnstwist_root_domain_conservative_flags_and_anti_ssrf(self) -> None:
+        runner = PresetRunner()
+        calls: list[tuple[list[str], float]] = []
+
+        def fake_proc(args: list[str], timeout: float, _cap: int):
+            calls.append((args, timeout))
+            return 0, "examp1e.com\nexample.net\n", "", False, False
+
+        with (
+            mock.patch("presets.find_preset_binary", return_value="dnstwist"),
+            mock.patch("presets.resolve_and_verify_public_host", return_value=["93.184.216.34"]),
+            mock.patch.object(runner, "_run_capped_process", side_effect=fake_proc),
+        ):
+            res = runner.run("BRG-07", "app.example.com", root_domain="example.com")
+
+        self.assertEqual(res["target"], "example.com")
+        self.assertEqual(res["tool"], "dnstwist")
+        self.assertEqual(len(calls), 1)
+        args, timeout = calls[0]
+        self.assertEqual(timeout, 60)
+        self.assertEqual(args, ["dnstwist", "--registered", "--format", "list", "example.com"])
+
+        with (
+            mock.patch("presets.find_preset_binary", return_value="dnstwist"),
+            mock.patch(
+                "presets.resolve_and_verify_public_host",
+                side_effect=SecurityValidationError("IP privado bloqueado"),
+            ),
+        ):
+            with self.assertRaises(SecurityValidationError):
+                runner.run("BRG-07", "rebind.example.com")
+
+    def test_tcptraceroute_pins_validated_ip_and_blocks_ssrf(self) -> None:
+        runner = PresetRunner()
+        calls: list[tuple[list[str], float]] = []
+
+        def fake_proc(args: list[str], timeout: float, _cap: int):
+            calls.append((args, timeout))
+            return 0, "1  93.184.216.34  10.2 ms [open]", "", False, False
+
+        with (
+            mock.patch("presets.find_preset_binary", return_value="tcptraceroute"),
+            mock.patch("presets.resolve_and_verify_public_host", return_value=["93.184.216.34"]),
+            mock.patch.object(runner, "_run_capped_process", side_effect=fake_proc),
+        ):
+            res = runner.run("BRG-08", "example.com")
+
+        self.assertEqual(res["target"], "example.com")
+        self.assertEqual(res["tool"], "tcptraceroute")
+        self.assertEqual(res["summary"], {"resolvedIp": "93.184.216.34", "port": 443})
+        self.assertEqual(len(calls), 1)
+        args, timeout = calls[0]
+        self.assertEqual(timeout, 30)
+        self.assertEqual(args, ["tcptraceroute", "-m", "20", "-q", "1", "93.184.216.34", "443"])
+
+        with (
+            mock.patch("presets.find_preset_binary", return_value="tcptraceroute"),
+            mock.patch(
+                "presets.resolve_and_verify_public_host",
+                side_effect=SecurityValidationError("IP privado bloqueado"),
+            ),
+        ):
+            with self.assertRaises(SecurityValidationError):
+                runner.run("BRG-08", "rebind.example.com")
+
     def test_get_capabilities_keys(self) -> None:
         caps = get_capabilities()
-        self.assertEqual(sorted(caps.keys()), ["BRG-01", "BRG-02", "BRG-03", "BRG-04", "BRG-05"])
+        self.assertEqual(
+            sorted(caps.keys()),
+            ["BRG-01", "BRG-02", "BRG-03", "BRG-04", "BRG-05", "BRG-06", "BRG-07", "BRG-08"],
+        )
+        for pid in ("BRG-06", "BRG-07", "BRG-08"):
+            self.assertNotIn("path", caps[pid])
+            self.assertNotIn("binary", caps[pid])
 
 
 if __name__ == "__main__":

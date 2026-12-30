@@ -68,6 +68,24 @@ const PRESETS: PresetMeta[] = [
     tool: 'curl',
     title: 'Headers / Redirects',
     description: 'Inspeção HTTP (máx. 5 saltos anti-SSRF)'
+  },
+  {
+    id: 'BRG-06',
+    tool: 'sslyze',
+    title: 'Inspeção TLS',
+    description: 'sslyze: certificado, protocolos e cifras (porta 443)'
+  },
+  {
+    id: 'BRG-07',
+    tool: 'dnstwist',
+    title: 'Typosquatting',
+    description: 'dnstwist --registered --format list (domínio raiz)'
+  },
+  {
+    id: 'BRG-08',
+    tool: 'tcptraceroute',
+    title: 'Rota TCP 443',
+    description: 'tcptraceroute -m 20 -q 1 <ip público> 443'
   }
 ];
 
@@ -300,7 +318,7 @@ export const LocalBridgeSection: React.FC<LocalBridgeSectionProps> = ({
 
         {!isEnabled ? (
           <div style={{ color: '#94a3b8', fontSize: '0.5625rem', marginTop: '0.375rem', lineHeight: 1.4 }}>
-            Recurso opcional desligado por padrão (zero chamadas de rede locais). Ative nas Configurações se desejar usar <code>nmap</code>, <code>whatweb</code>, <code>whois</code>, <code>dig</code> ou <code>curl</code>.
+            Recurso opcional desligado por padrão (zero chamadas de rede locais). Ative nas Configurações se desejar usar <code>nmap</code>, <code>whatweb</code>, <code>whois</code>, <code>dig</code>, <code>curl</code>, <code>sslyze</code>, <code>dnstwist</code> ou <code>tcptraceroute</code>.
           </div>
         ) : !isConfigured ? (
           <div style={{ color: '#fde047', fontSize: '0.5625rem', marginTop: '0.375rem', lineHeight: 1.4 }}>
@@ -420,7 +438,7 @@ export const LocalBridgeSection: React.FC<LocalBridgeSectionProps> = ({
       {/* Aviso de escopo */}
       {!hasScope && (
         <div style={{ fontSize: '0.5625rem', color: '#94a3b8', textAlign: 'center' }}>
-          Presets <code>BRG-01</code> a <code>BRG-05</code> bloqueados até a confirmação de escopo autorizado para esta origem.
+          Presets <code>BRG-01</code> a <code>BRG-08</code> bloqueados até a confirmação de escopo autorizado para esta origem.
         </div>
       )}
 
