@@ -34,10 +34,6 @@ chrome.runtime.onInstalled.addListener(() => {
   console.log('Panoptes Inspector inicializado com sucesso.');
 });
 
-chrome.sidePanel
-  .setPanelBehavior({ openPanelOnActionClick: true })
-  .catch((error: unknown) => console.error(error));
-
 function scheduleScopeClear(tabId: number, reason: ScopeRevokeReason): Promise<void> {
   const previous = pendingScopeClears.get(tabId) ?? Promise.resolve();
   const next = previous

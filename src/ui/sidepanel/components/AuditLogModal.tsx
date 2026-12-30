@@ -115,7 +115,8 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({ currentOrigin, onC
           borderRadius: '0.375rem',
           padding: '0.875rem',
           width: '100%',
-          maxHeight: '85vh',
+          maxHeight: '530px',
+          overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
           boxSizing: 'border-box'

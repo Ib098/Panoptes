@@ -79,7 +79,7 @@ const PRESETS: PresetMeta[] = [
     id: 'BRG-07',
     tool: 'dnstwist',
     title: 'Typosquatting',
-    description: 'dnstwist --registered --format list (domínio raiz)'
+    description: 'dnstwist --registered --format csv (domínio raiz)'
   },
   {
     id: 'BRG-08',
@@ -458,7 +458,7 @@ export const LocalBridgeSection: React.FC<LocalBridgeSectionProps> = ({
         </div>
       )}
 
-      {/* Botões 1-clique BRG-01..05 */}
+      {/* Botões 1-clique BRG-01..08 */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.375rem' }}>
         {PRESETS.map((preset) => {
           const cap = status?.presets?.[preset.id];

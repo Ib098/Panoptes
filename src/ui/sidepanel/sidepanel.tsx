@@ -583,7 +583,7 @@ const App: React.FC = () => {
   });
 
   return (
-    <div style={{ padding: '0.875rem', fontFamily: 'monospace', color: '#f8fafc', boxSizing: 'border-box' }}>
+    <div style={{ width: '420px', minHeight: '480px', maxHeight: '580px', overflowY: 'auto', overflowX: 'hidden', padding: '0.875rem', fontFamily: 'monospace', color: '#f8fafc', boxSizing: 'border-box' }}>
       {/* Cabeçalho */}
       <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #334155', paddingBottom: '0.625rem', marginBottom: '0.75rem' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -605,8 +605,8 @@ const App: React.FC = () => {
 
       {/* Modal de Configurações */}
       {showSettings && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(15, 23, 42, 0.9)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-          <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '0.375rem', padding: '1rem', width: '100%', maxHeight: '90vh', overflowY: 'auto' }}>
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(15, 23, 42, 0.9)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0.75rem', boxSizing: 'border-box' }}>
+          <div style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '0.375rem', padding: '0.875rem', width: '100%', maxHeight: '530px', overflowY: 'auto', boxSizing: 'border-box' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
               <span style={{ fontWeight: 700, fontSize: '0.875rem' }}>Configurações</span>
               <button onClick={() => setShowSettings(false)} style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer' }}>

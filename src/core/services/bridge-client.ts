@@ -30,7 +30,7 @@ const PRESET_TO_TOOL: Record<LocalBridgePresetId, BridgeToolName> = {
 };
 
 const STATUS_TIMEOUT_MS = 5_000;
-const RUN_TIMEOUT_MS = 75_000;
+const RUN_TIMEOUT_MS = 85_000;
 const MIN_TOKEN_LENGTH = 16;
 
 function buildBaseUrl(port: number): string {

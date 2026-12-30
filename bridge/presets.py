@@ -90,7 +90,7 @@ PRESET_SPECS: dict[str, PresetSpec] = {
         id="BRG-07",
         tool="dnstwist",
         label="Typosquatting / Variações de Marca (--registered)",
-        timeout_sec=60,
+        timeout_sec=75,
         max_output_bytes=65536,
         candidates=("dnstwist",),
     ),
@@ -572,7 +572,7 @@ class PresetRunner:
             binary,
             "--registered",
             "--format",
-            "list",
+            "csv",
             clean_root,
         ]
         code, out, err, timed_out, truncated = self._run_capped_process(

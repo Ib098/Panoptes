@@ -483,7 +483,7 @@ class TestBridgePresetsAndHttp(unittest.TestCase):
 
         def fake_proc(args: list[str], timeout: float, _cap: int):
             calls.append((args, timeout))
-            return 0, "examp1e.com\nexample.net\n", "", False, False
+            return 0, "fuzzer,domain,dns_a\noriginal,example.com,93.184.216.34\n", "", False, False
 
         with (
             mock.patch("presets.find_preset_binary", return_value="dnstwist"),
@@ -496,8 +496,8 @@ class TestBridgePresetsAndHttp(unittest.TestCase):
         self.assertEqual(res["tool"], "dnstwist")
         self.assertEqual(len(calls), 1)
         args, timeout = calls[0]
-        self.assertEqual(timeout, 60)
-        self.assertEqual(args, ["dnstwist", "--registered", "--format", "list", "example.com"])
+        self.assertEqual(timeout, 75)
+        self.assertEqual(args, ["dnstwist", "--registered", "--format", "csv", "example.com"])
 
         with (
             mock.patch("presets.find_preset_binary", return_value="dnstwist"),
